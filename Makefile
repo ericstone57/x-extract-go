@@ -4,7 +4,10 @@
 SERVER_BINARY=x-extract-server
 CLI_BINARY=x-extract-cli
 DOCKER_IMAGE=x-extract:latest
-BIN_DIR=$(HOME)/bin
+# Install binaries under ~/.local/bin (XDG-standard, always on local disk).
+# Avoid ~/bin — a common iCloud Drive symlink target; launchd cannot exec
+# dataless iCloud placeholders after reboot and fails silently with EX_CONFIG.
+BIN_DIR=$(HOME)/.local/bin
 
 DASH_DIR=web-dashboard
 DASH_BUILD=$(DASH_DIR)/build
@@ -25,7 +28,8 @@ build: build-dashboard ## Build Go binaries into ./bin (rebuilds dashboard if so
 	go build -o bin/$(SERVER_BINARY) ./cmd/server
 	go build -o bin/$(CLI_BINARY) ./cmd/cli
 
-deploy: build ## Build and copy binaries to ~/bin
+deploy: build ## Build and copy binaries to $(BIN_DIR) (default ~/.local/bin)
+	@mkdir -p $(BIN_DIR)
 	cp -f bin/$(SERVER_BINARY) $(BIN_DIR)/
 	cp -f bin/$(CLI_BINARY) $(BIN_DIR)/
 

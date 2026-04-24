@@ -6,6 +6,15 @@
   Installs as: ~/Library/LaunchAgents/com.x-extract.server.plist
   Install:     make install-service
   Uninstall:   make uninstall-service
+
+  Two macOS-specific constraints the installer enforces:
+    1. Binary must live on LOCAL disk (not iCloud Drive). Files under
+       ~/Library/Mobile Documents are dataless placeholders after reboot
+       until iCloud fetches them, and launchd cannot exec placeholders.
+    2. StandardOutPath/StandardErrorPath must live outside TCC-protected
+       dirs (~/Downloads, ~/Documents, ~/Desktop). Launchd opens those
+       files with its own sandbox context and fails with EX_CONFIG if
+       TCC denies access. ~/Library/Logs is not TCC-protected.
 -->
 <plist version="1.0">
 <dict>
