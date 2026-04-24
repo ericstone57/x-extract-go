@@ -219,6 +219,129 @@ Error: attempt to write a readonly database
    chmod 644 ~/Downloads/x-download/queue.db
    ```
 
+## macOS LaunchAgent (`com.x-extract.server`)
+
+The server is typically installed as a user LaunchAgent by
+`make install-service` (see [scripts/install-service.sh](../scripts/install-service.sh)).
+The plist has `KeepAlive=true` + `ThrottleInterval=10`, so launchd
+auto-restarts the process within ~10s of any crash. Manual steps are
+only needed when launchd itself is stuck (throttle loop, bad plist) or
+when you want a foreground run for live stdout/stderr.
+
+### Quick status check
+
+```bash
+launchctl print gui/$(id -u)/com.x-extract.server | \
+  grep -E "state|last exit|runs|pid"
+```
+
+Interpreting the output:
+
+| Field             | Healthy            | Stuck / failing                                    |
+|-------------------|--------------------|----------------------------------------------------|
+| `state`           | `running`          | `spawn scheduled` or `waiting for throttle`        |
+| `pid`             | a process id       | missing                                            |
+| `last exit code`  | `0` (or absent)    | nonzero — `78: EX_CONFIG` usually = launchd-side   |
+| `runs`            | small, stable      | climbing every 10s = restart loop                  |
+
+If `launchctl list | grep x-extract` shows `-\t78\tcom.x-extract.server`
+the job is in a restart loop — see *EX_CONFIG failures* below.
+
+### Common commands
+
+```bash
+# Kick the running process (SIGTERM; KeepAlive restarts it)
+launchctl kickstart -k  gui/$(id -u)/com.x-extract.server
+
+# Same, but print the new PID
+launchctl kickstart -kp gui/$(id -u)/com.x-extract.server
+
+# Fully reload the plist (after editing it)
+launchctl bootout   gui/$(id -u)/com.x-extract.server
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.x-extract.server.plist
+
+# Temporarily disable / re-enable without uninstalling
+launchctl disable gui/$(id -u)/com.x-extract.server
+launchctl enable  gui/$(id -u)/com.x-extract.server
+
+# Follow launchd stdout/stderr
+tail -f ~/Library/Logs/x-extract/launchd-stderr.log
+```
+
+The Makefile wraps the most common operations:
+
+```bash
+make restart-service     # kickstart -k
+make uninstall-service   # bootout + remove plist
+make install-service     # deploy + bootstrap plist
+```
+
+### Foreground run (for live debugging)
+
+Skip launchd and run the binary directly so stdout/stderr print to your
+terminal. Stop launchd's copy first so there's no port conflict on 9091:
+
+```bash
+launchctl bootout gui/$(id -u)/com.x-extract.server
+~/.local/bin/x-extract-server -server-mode -no-exit
+```
+
+`Ctrl-C` to stop. Re-run `make install-service` (or `launchctl bootstrap …`)
+to put launchd back in charge.
+
+### Is it actually serving?
+
+```bash
+curl -sS -o /dev/null -w "HTTP %{http_code}\n" http://localhost:9091/api/downloads
+lsof -iTCP:9091 -sTCP:LISTEN -P
+```
+
+### EX_CONFIG failures (exit 78, empty logs, restart loop)
+
+Exit code `78` with empty `launchd-stderr.log` almost always means
+launchd refused to spawn the process before any of your code ran. Two
+macOS-specific causes the installer guards against:
+
+1. **Binary lives in iCloud Drive.** If the resolved binary path is
+   under `~/Library/Mobile Documents/` (e.g. `~/bin` is a symlink into
+   iCloud), the file is a dataless placeholder after reboot until
+   iCloud fetches it, and launchd cannot exec placeholders. Check with:
+   ```bash
+   codesign -dv ~/.local/bin/x-extract-server 2>&1 | grep Executable=
+   # If "Executable=…/Mobile Documents/…" appears, the binary is in iCloud.
+   ```
+   Fix: copy the binary onto local disk and update the plist:
+   ```bash
+   /bin/cp -f /path/to/real/x-extract-server ~/.local/bin/
+   make install-service   # reinstalls with the correct path
+   ```
+
+2. **Log paths are TCC-protected.** `StandardOutPath`/`StandardErrorPath`
+   under `~/Downloads`, `~/Documents`, or `~/Desktop` require Full Disk
+   Access for launchd — without it, launchd fails to open the files
+   and rejects the spawn with EX_CONFIG (hence empty logs). The
+   installer writes launchd logs to `~/Library/Logs/x-extract/`, which
+   is not TCC-protected. If you edited the plist by hand, keep launchd
+   logs out of TCC-protected dirs.
+
+### Binary in a bad state
+
+```bash
+# Confirm architecture matches your Mac (arm64 on Apple Silicon)
+file ~/.local/bin/x-extract-server
+
+# Smoke-test with launchd-like environment
+env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  ~/.local/bin/x-extract-server -server-mode -no-exit
+```
+
+If that prints nothing and exits non-zero, rebuild and redeploy:
+
+```bash
+make deploy
+make restart-service
+```
+
 ## Debugging
 
 ### Enable Debug Logging
