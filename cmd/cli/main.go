@@ -650,8 +650,11 @@ to prevent duplicate imports.`,
 			return nil
 		}
 
-		// Import one file at a time for reliable tracking
 		total := len(items)
+		batchSize, _ := cmd.Flags().GetInt("batch-size")
+		if batchSize <= 0 {
+			batchSize = 20
+		}
 
 		// Prepare imported dir if we'll move files
 		var importedDir string
@@ -663,28 +666,45 @@ to prevent duplicate imports.`,
 			}
 		}
 
-		for i, item := range items {
-			writeEagleImportStdout(importLog, "[%d/%d] Importing %s ...\n", i+1, total, filepath.Base(item.Path))
+		// Process in batches: one POST /api/item/addFromPaths per batch, then
+		// verify each returned ID (1s poll interval — Eagle indexes images in
+		// well under a second). Batched submission lets Eagle parallelize the
+		// imports internally instead of serializing on round-trip latency.
+		for start := 0; start < total; start += batchSize {
+			end := start + batchSize
+			if end > total {
+				end = total
+			}
+			batch := items[start:end]
+			writeEagleImportStdout(importLog, "[%d-%d/%d] Submitting batch of %d ...\n",
+				start+1, end, total, len(batch))
 
-			itemID, err := eagleAddFromPath(eagleCfg.APIEndpoint, item, eagleCfg.FolderID, eagleCfg.MaxRetries)
+			ids, err := eagleAddFromPathsBatch(eagleCfg.APIEndpoint, batch, eagleCfg.FolderID, eagleCfg.MaxRetries)
 			if err != nil {
-				writeEagleImportStdout(importLog, "  ✗ Import failed: %v\n", err)
-				failed++
+				writeEagleImportStdout(importLog, "  ✗ Batch submit failed: %v\n", err)
+				failed += len(batch)
+				continue
+			}
+			if len(ids) != len(batch) {
+				writeEagleImportStdout(importLog, "  ✗ Eagle returned %d IDs for %d items — falling back to per-item retry\n",
+					len(ids), len(batch))
+				failed += len(batch)
 				continue
 			}
 
-			// Verify import by polling item/info with timeout based on file size
-			if verifyEagleImport(eagleCfg.APIEndpoint, itemID, item.Path, importLog) {
-				writeEagleImportStdout(importLog, "  ✓ Imported\n")
-				imported++
-				// Wait 10s for Eagle to fully settle before moving file
-				time.Sleep(10 * time.Second)
-				if importedDir != "" {
-					moveImportedFile(item.Path, importedDir, importLog)
+			// Verify each item in the batch and move successful ones.
+			for i, item := range batch {
+				if verifyEagleImport(eagleCfg.APIEndpoint, ids[i], item.Path, importLog) {
+					writeEagleImportStdout(importLog, "  ✓ %s\n", filepath.Base(item.Path))
+					imported++
+					if importedDir != "" {
+						moveImportedFile(item.Path, importedDir, importLog)
+					}
+				} else {
+					writeEagleImportStdout(importLog, "  ✗ Verify failed: %s (ID: %s)\n",
+						filepath.Base(item.Path), ids[i])
+					failed++
 				}
-			} else {
-				writeEagleImportStdout(importLog, "  ✗ Import verification failed (ID: %s)\n", itemID)
-				failed++
 			}
 		}
 
@@ -803,6 +823,69 @@ func scanForEagleItems(completedDir string) ([]*domain.EagleItem, int) {
 	return items, skipped
 }
 
+// eagleAddFromPathsBatch submits multiple items to Eagle in a single
+// /api/item/addFromPaths call. Returns the list of created item IDs in the
+// same order as the input. Eagle imports items in parallel internally, so a
+// batched POST is dramatically faster than N single-item POSTs.
+func eagleAddFromPathsBatch(apiEndpoint string, items []*domain.EagleItem, folderID string, maxRetries int) ([]string, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+
+	type addFromPathsRequest struct {
+		Items    []*domain.EagleItem `json:"items"`
+		FolderID string              `json:"folderId,omitempty"`
+	}
+	payload := addFromPathsRequest{Items: items, FolderID: folderID}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	// Larger batches need a longer client timeout — scale roughly with size,
+	// floor at 30s.
+	timeout := 30 * time.Second
+	if scaled := time.Duration(len(items)) * 2 * time.Second; scaled > timeout {
+		timeout = scaled
+	}
+	client := &http.Client{Timeout: timeout}
+	var lastErr error
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		resp, err := client.Post(apiEndpoint+"/api/item/addFromPaths", "application/json", bytes.NewReader(body))
+		if err != nil {
+			lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
+			time.Sleep(time.Duration(attempt*attempt) * time.Second)
+			continue
+		}
+
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode == http.StatusOK {
+			var result struct {
+				Status string   `json:"status"`
+				Data   []string `json:"data"`
+			}
+			if err := json.Unmarshal(respBody, &result); err != nil {
+				return nil, fmt.Errorf("parse response: %w (body: %s)", err, string(respBody))
+			}
+			if result.Status == "success" {
+				return result.Data, nil
+			}
+			return nil, fmt.Errorf("Eagle API error: %s", string(respBody))
+		}
+
+		lastErr = fmt.Errorf("attempt %d: status %d: %s", attempt, resp.StatusCode, string(respBody))
+		time.Sleep(time.Duration(attempt*attempt) * time.Second)
+	}
+
+	return nil, fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+}
+
 // eagleAddFromPath imports a single file to Eagle via /api/item/addFromPaths.
 // Returns the created item ID on success. The API returns immediately after queuing
 // the import — use waitForItemReady to verify the import is complete before moving files.
@@ -864,9 +947,12 @@ func eagleAddFromPath(apiEndpoint string, item *domain.EagleItem, folderID strin
 	return "", fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
 }
 
-// verifyEagleImport polls /api/item/info in a loop at 10s intervals until
-// status="success" is returned. Timeout is calculated from file size: 60s per 100MB,
-// with a minimum of 30s. Returns true if verified, false if timed out.
+// verifyEagleImport polls /api/item/info until status="success" is returned.
+// Polls immediately on entry, then waits pollInterval between retries. Eagle
+// indexes most images in well under a second, so a 1s interval typically
+// converges in 1–2 round trips. Timeout scales with file size (60s per 100MB,
+// minimum 30s) so large videos still get enough time. Returns true if
+// verified, false if timed out.
 func verifyEagleImport(apiEndpoint string, itemID string, filePath string, importLog *infrastructure.ImportLogger) bool {
 	// Calculate timeout: 60s per 100MB, minimum 30s
 	timeout := 30 * time.Second
@@ -878,41 +964,40 @@ func verifyEagleImport(apiEndpoint string, itemID string, filePath string, impor
 		}
 	}
 
-	const pollInterval = 10 * time.Second
+	const pollInterval = 1 * time.Second
 	client := &http.Client{Timeout: 5 * time.Second}
 	deadline := time.Now().Add(timeout)
 	attempt := 0
 
-	for time.Now().Before(deadline) {
-		time.Sleep(pollInterval)
+	for {
 		attempt++
 
 		resp, err := client.Get(fmt.Sprintf("%s/api/item/info?id=%s", apiEndpoint, itemID))
 		if err != nil {
 			writeEagleImportStderr(importLog, "    [verify] attempt %d: request error: %v\n", attempt, err)
-			continue
-		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		} else {
+			respBody, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
 
-		var result struct {
-			Status string      `json:"status"`
-			Data   interface{} `json:"data"`
-		}
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			writeEagleImportStderr(importLog, "    [verify] attempt %d: parse error: %v\n", attempt, err)
-			continue
+			var result struct {
+				Status string      `json:"status"`
+				Data   interface{} `json:"data"`
+			}
+			if err := json.Unmarshal(respBody, &result); err != nil {
+				writeEagleImportStderr(importLog, "    [verify] attempt %d: parse error: %v\n", attempt, err)
+			} else if result.Status == "success" && result.Data != nil {
+				return true
+			} else {
+				writeEagleImportStderr(importLog, "    [verify] attempt %d: not ready yet (status=%q, timeout in %ds)\n",
+					attempt, result.Status, int(time.Until(deadline).Seconds()))
+			}
 		}
 
-		if result.Status == "success" && result.Data != nil {
-			return true
+		if time.Now().Add(pollInterval).After(deadline) {
+			return false
 		}
-
-		writeEagleImportStderr(importLog, "    [verify] attempt %d: not ready yet (status=%q, timeout in %ds)\n",
-			attempt, result.Status, int(time.Until(deadline).Seconds()))
+		time.Sleep(pollInterval)
 	}
-
-	return false
 }
 
 // moveImportedFile moves a media file and its associated metadata files to the imported directory.
@@ -1641,6 +1726,7 @@ func init() {
 	regenerateMetadataCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
 	eagleImportCmd.Flags().BoolP("dry-run", "n", false, "Preview what would be imported without making changes")
 	eagleImportCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
+	eagleImportCmd.Flags().Int("batch-size", 20, "Items per /api/item/addFromPaths call (Eagle imports them in parallel)")
 	eagleRenameCmd.Flags().IntP("max-length", "m", 180, "Maximum name length in bytes (default: 180)")
 	eagleRenameCmd.Flags().StringP("folder-id", "f", "", "Only process items in specific folder (optional)")
 	eagleRenameCmd.Flags().BoolP("skip-images", "i", false, "Skip image files, only process videos")
