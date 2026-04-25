@@ -592,7 +592,13 @@ populate Eagle item fields (name, tags, website, annotation).
 
 Files are imported in batches via /api/item/addFromPaths for efficiency.
 After successful import, files are moved to an 'imported' subdirectory
-to prevent duplicate imports.`,
+to prevent duplicate imports.
+
+Tune --batch-size to your storage:
+  - Eagle library on SMB/NAS or HDD: 3–8 (default 5)
+  - Eagle library on local SSD:      15–25
+Larger batches saturate network/disk and can cause SMB lock contention
+or partial imports.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
 		completedDir, _ := cmd.Flags().GetString("completed-dir")
@@ -653,7 +659,7 @@ to prevent duplicate imports.`,
 		total := len(items)
 		batchSize, _ := cmd.Flags().GetInt("batch-size")
 		if batchSize <= 0 {
-			batchSize = 20
+			batchSize = 5
 		}
 
 		// Prepare imported dir if we'll move files
@@ -1726,7 +1732,7 @@ func init() {
 	regenerateMetadataCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
 	eagleImportCmd.Flags().BoolP("dry-run", "n", false, "Preview what would be imported without making changes")
 	eagleImportCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
-	eagleImportCmd.Flags().Int("batch-size", 20, "Items per /api/item/addFromPaths call (Eagle imports them in parallel)")
+	eagleImportCmd.Flags().Int("batch-size", 5, "Items per /api/item/addFromPaths call. Eagle imports a batch in parallel — keep small (3–8) when the Eagle library is on SMB/NAS or a spinning disk; 15–25 is fine on local SSD")
 	eagleRenameCmd.Flags().IntP("max-length", "m", 180, "Maximum name length in bytes (default: 180)")
 	eagleRenameCmd.Flags().StringP("folder-id", "f", "", "Only process items in specific folder (optional)")
 	eagleRenameCmd.Flags().BoolP("skip-images", "i", false, "Skip image files, only process videos")
