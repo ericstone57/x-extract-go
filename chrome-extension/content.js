@@ -2,7 +2,8 @@
  * X-Extract Downloader — content script for x.com / twitter.com
  *
  * Injects a download button into every tweet's action bar.
- * Clicking it calls POST http://localhost:9091/api/v1/downloads with the tweet URL.
+ * - Image-only posts → Eagle local API (http://localhost:41595)
+ * - Video / mixed posts → x-extract-cli API (http://localhost:9091)
  */
 
 const API_URL = 'http://localhost:9091/api/v1/downloads';
@@ -110,7 +111,134 @@ function getTweetUrl(article) {
   return 'https://x.com' + href.split('?')[0]; // strip query params
 }
 
-// ─── API call ─────────────────────────────────────────────────────────────────
+// ─── Image-only detection ─────────────────────────────────────────────────────
+
+/** Returns true when the tweet contains images and no video/GIF. */
+function isImageOnlyTweet(article) {
+  const hasVideo = article.querySelector(
+    '[data-testid="videoPlayer"], [data-testid="videoComponent"], video'
+  );
+  const hasPhoto = article.querySelector('[data-testid="tweetPhoto"]');
+  return !hasVideo && !!hasPhoto;
+}
+
+// ─── Metadata extraction (ported from tampermonkey/x.com.js) ─────────────────
+
+function getAuthorInfo(article) {
+  const userNameDiv = article.querySelector('div[data-testid="User-Name"]');
+  if (!userNameDiv) return { displayName: '', handle: '' };
+  let displayName = '', handle = '';
+  const spans = userNameDiv.querySelectorAll('span');
+  for (const s of spans) {
+    const t = s.textContent.trim();
+    if (!t) continue;
+    if (t.startsWith('@') && !handle) { handle = t; }
+    else if (!displayName && !t.startsWith('@') && t !== '·' && !t.match(/^\d/)) { displayName = t; }
+  }
+  return { displayName, handle };
+}
+
+function getTweetText(article) {
+  const el = article.querySelector('div[data-testid="tweetText"]');
+  return el ? el.innerText.trim() : '';
+}
+
+function getHashtags(article) {
+  const el = article.querySelector('div[data-testid="tweetText"]');
+  if (!el) return [];
+  const tags = new Set();
+  el.querySelectorAll('a[href*="/hashtag/"]').forEach(a => {
+    const m = (a.getAttribute('href') || '').match(/\/hashtag\/([^?/]+)/);
+    if (m) tags.add(m[1]);
+  });
+  const re = /#([\w一-鿿぀-ゟ゠-ヿ]+)/g;
+  let m;
+  while ((m = re.exec(el.innerText || '')) !== null) tags.add(m[1]);
+  return [...tags];
+}
+
+function getPostTime(article) {
+  const timeEl = article.querySelector('time');
+  return timeEl ? (timeEl.getAttribute('datetime') || timeEl.textContent.trim()) : '';
+}
+
+function getMetrics(article) {
+  const metrics = {};
+  article.querySelectorAll('div[role="group"] button[data-testid]').forEach(btn => {
+    const id = btn.getAttribute('data-testid') || '';
+    const num = btn.textContent.trim().replace(/[^0-9.KkMm]/g, '');
+    if (id.includes('reply'))    metrics.replies   = num || '0';
+    if (id.includes('retweet'))  metrics.retweets  = num || '0';
+    if (id.includes('like'))     metrics.likes     = num || '0';
+    if (id.includes('bookmark')) metrics.bookmarks = num || '0';
+    if (id.includes('views'))    metrics.views     = num || '0';
+  });
+  return metrics;
+}
+
+function getQuotedContent(article) {
+  const el = article.querySelector('div[data-testid="quoteTweet"] div[data-testid="tweetText"]');
+  return el ? el.innerText.trim() : '';
+}
+
+function getOriginalImageUrl(img) {
+  const src = img.src || '';
+  if (!src.includes('pbs.twimg.com/media/')) return src;
+  try {
+    const url = new URL(src);
+    url.searchParams.set('name', 'orig');
+    url.searchParams.set('format', url.searchParams.get('format') || 'jpg');
+    return url.toString();
+  } catch {
+    return src.replace(/name=\w+/, 'name=orig');
+  }
+}
+
+/**
+ * Builds the Eagle item objects for each image in the tweet,
+ * enriched with author, text, hashtags, date, and metrics.
+ */
+function buildEagleItems(article, tweetUrl) {
+  const imgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+  if (imgs.length === 0) return [];
+
+  const { displayName, handle } = getAuthorInfo(article);
+  const tweetText = getTweetText(article);
+  const hashtags  = getHashtags(article);
+  const quoted    = getQuotedContent(article);
+
+  // name: "DisplayName @handle - first 80 chars of text"
+  const snippet = tweetText.length > 80 ? tweetText.slice(0, 80) + '…' : tweetText;
+  const nameParts = [];
+  if (displayName) nameParts.push(displayName);
+  if (handle)      nameParts.push(handle);
+  if (snippet)     nameParts.push('- ' + snippet);
+  const name = nameParts.join(' ') || tweetUrl;
+
+  // tags: handle (without @) + hashtags + platform
+  const tags = ['x.com'];
+  if (handle) tags.push(handle.replace('@', ''));
+  hashtags.forEach(h => tags.push(h));
+
+  // annotation: post text + quoted tweet only
+  const lines = [];
+  if (tweetText) lines.push(tweetText);
+  if (quoted) {
+    if (tweetText) lines.push('');
+    lines.push('--- Quoted Post ---', quoted);
+  }
+  const annotation = lines.join('\n');
+
+  return Array.from(imgs).map(img => ({
+    url:        getOriginalImageUrl(img),
+    name,
+    website:    tweetUrl,
+    tags,
+    annotation,
+  })).filter(item => item.url);
+}
+
+// ─── API calls ────────────────────────────────────────────────────────────────
 
 async function addDownload(url) {
   const resp = await fetch(API_URL, {
@@ -125,9 +253,23 @@ async function addDownload(url) {
   return resp.json();
 }
 
+function saveToEagle(items) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ type: 'saveToEagle', items }, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+      } else if (response && response.ok) {
+        resolve(response.data);
+      } else {
+        reject(new Error((response && response.error) || 'Eagle error'));
+      }
+    });
+  });
+}
+
 // ─── Button ───────────────────────────────────────────────────────────────────
 
-function createButton(tweetUrl) {
+function createButton(tweetUrl, article) {
   const btn = document.createElement('button');
   btn.className = 'xe-btn';
   btn.setAttribute('aria-label', 'Download with X-Extract');
@@ -135,7 +277,9 @@ function createButton(tweetUrl) {
 
   const tooltip = document.createElement('span');
   tooltip.className = 'xe-tooltip';
-  tooltip.textContent = 'Download';
+
+  const defaultLabel = () => isImageOnlyTweet(article) ? 'Save to Eagle' : 'Download';
+  tooltip.textContent = defaultLabel();
 
   btn.innerHTML = ICON_DOWNLOAD;
   btn.appendChild(tooltip);
@@ -151,7 +295,13 @@ function createButton(tweetUrl) {
     tooltip.textContent = 'Adding…';
 
     try {
-      await addDownload(tweetUrl);
+      if (isImageOnlyTweet(article)) {
+        const items = buildEagleItems(article, tweetUrl);
+        if (items.length === 0) throw new Error('No images found');
+        await saveToEagle(items);
+      } else {
+        await addDownload(tweetUrl);
+      }
 
       // --- success ---
       btn.innerHTML = ICON_OK;
@@ -164,7 +314,7 @@ function createButton(tweetUrl) {
         btn.appendChild(tooltip);
         btn.classList.remove('xe-ok');
         btn.disabled = false;
-        tooltip.textContent = 'Download';
+        tooltip.textContent = defaultLabel();
       }, 2500);
     } catch (err) {
       // --- error ---
@@ -185,7 +335,7 @@ function createButton(tweetUrl) {
         btn.appendChild(tooltip);
         btn.classList.remove('xe-err');
         btn.disabled = false;
-        tooltip.textContent = 'Download';
+        tooltip.textContent = defaultLabel();
         tooltip.style.display = '';
       }, 3000);
     }
@@ -217,7 +367,7 @@ function injectButton(article) {
 
   const wrapper = document.createElement('div');
   wrapper.style.cssText = 'display:inline-flex;align-items:center;';
-  wrapper.appendChild(createButton(url));
+  wrapper.appendChild(createButton(url, article));
   actionGroup.appendChild(wrapper);
 }
 

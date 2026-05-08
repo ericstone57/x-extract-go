@@ -3,12 +3,16 @@
   "name": "X-Extract Downloader",
   "version": "1.1.0",
   "description": "One-click download button on every X.com and Instagram post — sends to your local x-extract-go server.",
+  "background": {
+    "service_worker": "background.js"
+  },
   "permissions": [],
   "host_permissions": [
     "https://x.com/*",
     "https://twitter.com/*",
     "https://www.instagram.com/*",
-    "http://localhost:9091/*"
+    "http://localhost:9091/*",
+    "http://localhost:41595/*"
   ],
   "content_scripts": [
     {
