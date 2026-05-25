@@ -134,6 +134,17 @@ logging:
 
 See `configs/config.yaml` for full configuration options.
 
+### Deployment and Upgrades
+
+For macOS LaunchAgent installs, rebuild and restart the running service with:
+
+```bash
+make dev
+```
+
+See [Deployment and Upgrade Guide](docs/DEPLOYMENT.md) for install, upgrade,
+restart, service status, log locations, and gallery-dl runtime tuning.
+
 **Configuration Priority** (highest to lowest):
 1. Environment variables (prefix: `XEXTRACT_`)
 2. `$base_dir/config/local.yaml` (local overrides)

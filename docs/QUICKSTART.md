@@ -293,6 +293,7 @@ rm ~/Downloads/x-download/queue.db-wal
 ## Next Steps
 
 - Read the [full documentation](../README.md)
+- Follow the [Deployment and Upgrade Guide](DEPLOYMENT.md)
 - Check the [API documentation](API.md)
 - Review [troubleshooting guide](TROUBLESHOOTING.md)
 - Explore [configuration options](../configs/config.yaml)
@@ -331,4 +332,3 @@ make release
 ---
 
 **Congratulations!** 🎉 You now have X-Extract Go running!
-
