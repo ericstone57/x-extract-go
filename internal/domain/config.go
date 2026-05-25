@@ -108,10 +108,16 @@ type TwitterConfig struct {
 
 // GalleryDLConfig contains gallery-dl specific configuration
 type GalleryDLConfig struct {
-	GalleryDLBinary string `mapstructure:"gallerydl_binary"`
-	WriteMetadata   bool   `mapstructure:"write_metadata"`
-	CookieFile      string `mapstructure:"cookie_file"`
-	ExtraParams     string `mapstructure:"extra_params"`
+	GalleryDLBinary   string        `mapstructure:"gallerydl_binary"`
+	WriteMetadata     bool          `mapstructure:"write_metadata"`
+	CookieFile        string        `mapstructure:"cookie_file"`
+	ExtraParams       string        `mapstructure:"extra_params"`
+	Retries           int           `mapstructure:"retries"`
+	Sleep             string        `mapstructure:"sleep"`
+	SleepRequest      string        `mapstructure:"sleep_request"`
+	Sleep429          string        `mapstructure:"sleep_429"`
+	MaxRuntime        time.Duration `mapstructure:"max_runtime"`
+	MaxRateLimitWaits int           `mapstructure:"max_rate_limit_waits"`
 }
 
 // NotificationConfig contains notification-related configuration
@@ -246,10 +252,16 @@ func DefaultConfig() *Config {
 			WriteMetadata: true,
 		},
 		GalleryDL: GalleryDLConfig{
-			GalleryDLBinary: "gallery-dl",
-			WriteMetadata:   true,
-			CookieFile:      "",
-			ExtraParams:     "",
+			GalleryDLBinary:   "gallery-dl",
+			WriteMetadata:     true,
+			CookieFile:        "",
+			ExtraParams:       "",
+			Retries:           2,
+			Sleep:             "2.0-5.0",
+			SleepRequest:      "0.5-1.5",
+			Sleep429:          "60",
+			MaxRuntime:        90 * time.Minute,
+			MaxRateLimitWaits: 1,
 		},
 		Eagle: EagleConfig{
 			APIEndpoint:    "http://localhost:41595",

@@ -1,21 +1,27 @@
 package infrastructure
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 	"go.uber.org/zap"
 )
+
+const galleryDLRateLimitMarker = "(rate limit)"
 
 // GalleryDownloader implements Downloader for gallery-dl (catch-all for 100+ sites)
 type GalleryDownloader struct {
@@ -108,25 +114,23 @@ func (d *GalleryDownloader) Validate(url string) error {
 	return nil
 }
 
-// Download downloads media using gallery-dl
-func (d *GalleryDownloader) Download(ctx context.Context, download *domain.Download, progressCallback domain.DownloadProgressCallback) error {
-	if err := d.Validate(download.URL); err != nil {
-		return err
-	}
-
-	// Create a per-download temp directory inside incoming to isolate files
-	downloadDir := filepath.Join(d.incomingDir, "gallery-dl-"+download.ID)
-	if err := os.MkdirAll(downloadDir, 0755); err != nil {
-		return fmt.Errorf("failed to create download directory: %w", err)
-	}
-	defer os.RemoveAll(downloadDir) // Clean up temp dir after move
-
-	// Build gallery-dl command.
+func (d *GalleryDownloader) buildArgs(download *domain.Download, downloadDir string) []string {
 	// gallery-dl has no --restrict-filenames flag; use -o path-restrict=auto
 	// for the equivalent behavior (strips characters unsafe for the local FS).
 	args := []string{
 		"-o", "path-restrict=auto",
+		"--retries", fmt.Sprintf("%d", d.config.Retries),
 		"-D", downloadDir,
+	}
+
+	if d.config.Sleep != "" {
+		args = append(args, "--sleep", d.config.Sleep)
+	}
+	if d.config.SleepRequest != "" {
+		args = append(args, "--sleep-request", d.config.SleepRequest)
+	}
+	if d.config.Sleep429 != "" {
+		args = append(args, "--sleep-429", d.config.Sleep429)
 	}
 
 	// Write metadata if configured
@@ -182,34 +186,74 @@ func (d *GalleryDownloader) Download(ctx context.Context, download *domain.Downl
 
 	args = append(args, download.URL)
 
-	// Create default callback if nil
-	if progressCallback == nil {
-		progressCallback = func(output string, percent float64) {}
-	}
+	return args
+}
 
-	// Open per-download log file so parallel downloads don't interleave.
-	downloadLog, err := d.OpenDownloadLogFile(download.ID)
+func isGalleryDLRateLimitLine(line string) bool {
+	return strings.Contains(line, galleryDLRateLimitMarker)
+}
+
+func scanCommandOutput(r io.Reader, lines chan<- string, wg *sync.WaitGroup) {
+	defer wg.Done()
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		lines <- scanner.Text()
+	}
+	if err := scanner.Err(); err != nil {
+		lines <- fmt.Sprintf("[x-extract] failed to read gallery-dl output: %v", err)
+	}
+}
+
+func (d *GalleryDownloader) runCommand(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, output io.Writer) (bool, error) {
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return fmt.Errorf("failed to open log file: %w", err)
+		return false, fmt.Errorf("open stdout pipe: %w", err)
 	}
-	defer downloadLog.Close()
-
-	// Write command header to download log
-	cmdLine := ShellEscapeCommand(d.config.GalleryDLBinary, args...)
-	d.WriteLogHeader(downloadLog, download.ID, cmdLine)
-
-	// Execute gallery-dl. CommandContext ensures the process is killed if ctx is cancelled.
-	cmd := exec.CommandContext(ctx, d.config.GalleryDLBinary, args...)
-	cmd.Stdout = downloadLog
-	cmd.Stderr = downloadLog
-
-	err = cmd.Run()
+	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		d.WriteLogFooter(downloadLog, false, fmt.Sprintf("gallery-dl failed: %v", err))
-		progressCallback("", -1)
-		return fmt.Errorf("gallery-dl failed: %w", err)
+		return false, fmt.Errorf("open stderr pipe: %w", err)
 	}
 
+	if err := cmd.Start(); err != nil {
+		return false, err
+	}
+
+	lines := make(chan string)
+	var scanWG sync.WaitGroup
+	scanWG.Add(2)
+	go scanCommandOutput(stdout, lines, &scanWG)
+	go scanCommandOutput(stderr, lines, &scanWG)
+
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		scanWG.Wait()
+		close(lines)
+		done <- err
+	}()
+
+	rateLimitWaits := 0
+	rateLimitStopped := false
+	for line := range lines {
+		fmt.Fprintln(output, line)
+		if !isGalleryDLRateLimitLine(line) {
+			continue
+		}
+
+		rateLimitWaits++
+		if d.config.MaxRateLimitWaits > 0 && rateLimitWaits >= d.config.MaxRateLimitWaits && !rateLimitStopped {
+			rateLimitStopped = true
+			fmt.Fprintf(output, "[x-extract] stopping gallery-dl after %d rate-limit waits; already downloaded files will be preserved if possible\n", rateLimitWaits)
+			cancel()
+		}
+	}
+
+	return rateLimitStopped, <-done
+}
+
+func (d *GalleryDownloader) completeDownload(download *domain.Download, downloadDir string, downloadLog *os.File, progressCallback domain.DownloadProgressCallback, footerMessage string, success bool) error {
 	// Find downloaded files in the download directory
 	files, err := d.findDownloadedFiles(downloadDir)
 	if err != nil {
@@ -241,10 +285,81 @@ func (d *GalleryDownloader) Download(ctx context.Context, download *domain.Downl
 	// Update download with file path (use first file if multiple)
 	download.FilePath = completedFiles[0]
 
-	d.WriteLogFooter(downloadLog, true, fmt.Sprintf("Downloaded: %s", download.FilePath))
-	progressCallback("", 100)
+	if footerMessage == "" {
+		footerMessage = fmt.Sprintf("Downloaded: %s", download.FilePath)
+	}
+	d.WriteLogFooter(downloadLog, success, footerMessage)
+	if success {
+		progressCallback("", 100)
+	} else {
+		progressCallback("", -1)
+	}
 
 	return nil
+}
+
+// Download downloads media using gallery-dl
+func (d *GalleryDownloader) Download(ctx context.Context, download *domain.Download, progressCallback domain.DownloadProgressCallback) error {
+	if err := d.Validate(download.URL); err != nil {
+		return err
+	}
+
+	// Create a per-download temp directory inside incoming to isolate files
+	downloadDir := filepath.Join(d.incomingDir, "gallery-dl-"+download.ID)
+	if err := os.MkdirAll(downloadDir, 0755); err != nil {
+		return fmt.Errorf("failed to create download directory: %w", err)
+	}
+	defer os.RemoveAll(downloadDir) // Clean up temp dir after move
+
+	args := d.buildArgs(download, downloadDir)
+
+	// Create default callback if nil
+	if progressCallback == nil {
+		progressCallback = func(output string, percent float64) {}
+	}
+
+	// Open per-download log file so parallel downloads don't interleave.
+	downloadLog, err := d.OpenDownloadLogFile(download.ID)
+	if err != nil {
+		return fmt.Errorf("failed to open log file: %w", err)
+	}
+	defer downloadLog.Close()
+
+	// Write command header to download log
+	cmdLine := ShellEscapeCommand(d.config.GalleryDLBinary, args...)
+	d.WriteLogHeader(downloadLog, download.ID, cmdLine)
+
+	runCtx := ctx
+	runCancel := func() {}
+	if d.config.MaxRuntime > 0 {
+		runCtx, runCancel = context.WithTimeout(ctx, d.config.MaxRuntime)
+	}
+	defer runCancel()
+
+	// Execute gallery-dl. CommandContext ensures the process is killed if ctx is cancelled.
+	cmd := exec.CommandContext(runCtx, d.config.GalleryDLBinary, args...)
+	rateLimitStopped, err := d.runCommand(runCtx, runCancel, cmd, downloadLog)
+	if err != nil {
+		if rateLimitStopped {
+			message := fmt.Sprintf("Partially downloaded: stopped after %d rate-limit waits", d.config.MaxRateLimitWaits)
+			if completeErr := d.completeDownload(download, downloadDir, downloadLog, progressCallback, message, false); completeErr != nil {
+				err = fmt.Errorf("gallery-dl stopped after repeated rate-limit waits and no partial files could be preserved: %w", err)
+				return domain.NewNoRetryError(err)
+			}
+			return domain.NewNoRetryError(fmt.Errorf("gallery-dl stopped after repeated rate-limit waits; partial files preserved"))
+		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("gallery-dl timed out after %s: %w", d.config.MaxRuntime, err)
+			d.WriteLogFooter(downloadLog, false, err.Error())
+			progressCallback("", -1)
+			return domain.NewNoRetryError(err)
+		}
+		d.WriteLogFooter(downloadLog, false, fmt.Sprintf("gallery-dl failed: %v", err))
+		progressCallback("", -1)
+		return fmt.Errorf("gallery-dl failed: %w", err)
+	}
+
+	return d.completeDownload(download, downloadDir, downloadLog, progressCallback, "", true)
 }
 
 // findDownloadedFiles finds all media files in the download directory (recursive)
@@ -352,9 +467,9 @@ func (d *GalleryDownloader) buildRichMetadata(infoData map[string]interface{}, u
 	}
 
 	description := GetFirstStringFromMap(infoData, "description", "content")
-	uploader    := GetFirstStringFromMap(infoData, "author", "user", "username")
-	uploaderID  := GetFirstStringFromMap(infoData, "author_id", "user_id")
-	webpageURL  := GetFirstStringFromMap(infoData, "url")
+	uploader := GetFirstStringFromMap(infoData, "author", "user", "username")
+	uploaderID := GetFirstStringFromMap(infoData, "author_id", "user_id")
+	webpageURL := GetFirstStringFromMap(infoData, "url")
 	if webpageURL == "" {
 		webpageURL = url
 	}

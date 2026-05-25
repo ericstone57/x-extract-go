@@ -45,6 +45,12 @@ func LoadConfig() (*domain.Config, error) {
 	v.SetDefault("download.ytdlp_version", "latest")
 	v.SetDefault("download.tdl_version", "latest")
 	v.SetDefault("download.gallerydl_version", "latest")
+	v.SetDefault("gallerydl.retries", 2)
+	v.SetDefault("gallerydl.sleep", "2.0-5.0")
+	v.SetDefault("gallerydl.sleep_request", "0.5-1.5")
+	v.SetDefault("gallerydl.sleep_429", "60")
+	v.SetDefault("gallerydl.max_runtime", "90m")
+	v.SetDefault("gallerydl.max_rate_limit_waits", 1)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
@@ -73,6 +79,12 @@ func LoadConfig() (*domain.Config, error) {
 		userViper.SetDefault("download.ytdlp_version", "latest")
 		userViper.SetDefault("download.tdl_version", "latest")
 		userViper.SetDefault("download.gallerydl_version", "latest")
+		userViper.SetDefault("gallerydl.retries", 2)
+		userViper.SetDefault("gallerydl.sleep", "2.0-5.0")
+		userViper.SetDefault("gallerydl.sleep_request", "0.5-1.5")
+		userViper.SetDefault("gallerydl.sleep_429", "60")
+		userViper.SetDefault("gallerydl.max_runtime", "90m")
+		userViper.SetDefault("gallerydl.max_rate_limit_waits", 1)
 		if err := userViper.ReadInConfig(); err == nil {
 			// Merge user config on top of system config
 			if err := userViper.Unmarshal(config); err == nil {
@@ -204,6 +216,26 @@ gallerydl:
 
   # Write metadata alongside downloads
   write_metadata: true
+
+  # HTTP retries inside gallery-dl. Keep bounded to avoid long retry loops.
+  retries: 2
+
+  # Human-like pacing: wait before each asset download.
+  # Can be a fixed number of seconds or a range such as "2.0-5.0".
+  sleep: "2.0-5.0"
+
+  # Wait between extractor/API requests while collecting timeline data.
+  sleep_request: "0.5-1.5"
+
+  # Wait after HTTP 429 responses.
+  sleep_429: "60"
+
+  # Hard cap for a single gallery-dl subprocess. Set to 0s to disable.
+  max_runtime: 90m
+
+  # Stop after this many X/Twitter rate-limit waits and preserve partial files.
+  # Set to 0 to let gallery-dl wait indefinitely.
+  max_rate_limit_waits: 1
 
 # Notification settings
 notification:

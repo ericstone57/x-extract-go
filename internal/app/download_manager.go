@@ -184,10 +184,15 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 		}
 
 		lastErr = err
+		noRetry := domain.IsNoRetryError(err)
 		dm.logger.Warn("Download attempt failed",
 			zap.String("id", download.ID),
 			zap.Int("attempt", attempt),
+			zap.Bool("no_retry", noRetry),
 			zap.Error(err))
+		if noRetry {
+			break
+		}
 	}
 
 	// All retries exhausted — only mark failed if not already cancelled.

@@ -116,6 +116,26 @@ gallerydl:
   # Write metadata alongside downloads
   write_metadata: true
 
+  # HTTP retries inside gallery-dl. Keep bounded to avoid long retry loops.
+  retries: 2
+
+  # Human-like pacing: wait before each asset download.
+  # Can be a fixed number of seconds or a range such as "2.0-5.0".
+  sleep: "2.0-5.0"
+
+  # Wait between extractor/API requests while collecting timeline data.
+  sleep_request: "0.5-1.5"
+
+  # Wait after HTTP 429 responses.
+  sleep_429: "60"
+
+  # Hard cap for a single gallery-dl subprocess. Set to 0s to disable.
+  max_runtime: 90m
+
+  # Stop after this many X/Twitter rate-limit waits and preserve partial files.
+  # Set to 0 to let gallery-dl wait indefinitely.
+  max_rate_limit_waits: 1
+
   # Path to cookie file (optional, for sites requiring authentication)
   # cookie_file: ""
 
