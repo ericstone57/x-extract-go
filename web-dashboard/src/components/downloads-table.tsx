@@ -62,16 +62,18 @@ function DownloadProgressBar({ id }: { id: string }) {
     };
   }, [id]);
 
-  if (!progress || !progress.percent) {
+  if (!progress || (!progress.percent && !progress.downloaded && !progress.files && !progress.message)) {
     return <p className="text-xs text-muted-foreground">Waiting for progress...</p>;
   }
 
   const parts: string[] = [];
   if (progress.percent) parts.push(`${progress.percent}%`);
   if (progress.downloaded) parts.push(progress.downloaded);
+  else if (progress.files) parts.push(`${progress.files} files`);
   if (progress.speed) parts.push(progress.speed);
   if (progress.eta) parts.push(`ETA ${progress.eta}`);
   if (progress.elapsed) parts.push(`elapsed ${progress.elapsed}`);
+  if (progress.message) parts.push(progress.message);
 
   return (
     <p className="font-mono text-xs text-muted-foreground">{parts.join(" · ")}</p>

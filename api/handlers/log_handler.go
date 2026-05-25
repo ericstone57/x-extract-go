@@ -161,6 +161,8 @@ func (h *LogHandler) GetDownloadProgress(c *gin.Context) {
 		"speed":      progress.Speed,
 		"eta":        progress.ETA,
 		"elapsed":    progress.Elapsed,
+		"files":      progress.Files,
+		"message":    progress.Message,
 	})
 }
 

@@ -5,6 +5,8 @@ export interface DownloadProgress {
   speed?: string;
   eta?: string;
   elapsed?: string;
+  files?: number;
+  message?: string;
 }
 
 // Download status types
@@ -124,4 +126,3 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   instagram: "Instagram",
   gallery: "Gallery",
 };
-

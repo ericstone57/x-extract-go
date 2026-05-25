@@ -21,6 +21,8 @@ type ParsedProgress struct {
 	Speed      string `json:"speed,omitempty"`      // e.g. "5.00 MB/s"
 	ETA        string `json:"eta,omitempty"`        // e.g. "1m27s"
 	Elapsed    string `json:"elapsed,omitempty"`    // e.g. "39s"
+	Files      int    `json:"files,omitempty"`      // gallery-dl file count
+	Message    string `json:"message,omitempty"`    // latest non-percent progress message
 }
 
 var (
@@ -29,6 +31,7 @@ var (
 	progressSpeedRe      = regexp.MustCompile(`([\d.]+\s*[KMGT]?B/s)`)
 	progressETARe        = regexp.MustCompile(`~ETA:\s*([\w:]+)`)
 	progressElapsedRe    = regexp.MustCompile(`in\s+([\d.]+\w+)`)
+	galleryDLMediaLineRe = regexp.MustCompile(`^/.+\.(?i:mp4|mkv|avi|mov|webm|m4v|jpg|jpeg|png|gif|webp)$`)
 )
 
 // parseProgressLine extracts structured progress from a single stripped log line.
@@ -53,6 +56,33 @@ func parseProgressLine(line string) *ParsedProgress {
 		p.Elapsed = strings.TrimSpace(m[1])
 	}
 	return p
+}
+
+func parseGalleryDLProgressLine(line string, fileCount int) (*ParsedProgress, int) {
+	if galleryDLMediaLineRe.MatchString(line) {
+		fileCount++
+		return &ParsedProgress{
+			Downloaded: fmt.Sprintf("%d files", fileCount),
+			Files:      fileCount,
+			Message:    fmt.Sprintf("Downloaded %s", filepath.Base(line)),
+		}, fileCount
+	}
+
+	if strings.Contains(line, "(rate limit)") ||
+		strings.Contains(line, "stopping gallery-dl") ||
+		strings.Contains(line, "Partially downloaded") {
+		message := line
+		if fileCount > 0 {
+			message = fmt.Sprintf("%s (%d files saved)", line, fileCount)
+		}
+		return &ParsedProgress{
+			Downloaded: fmt.Sprintf("%d files", fileCount),
+			Files:      fileCount,
+			Message:    message,
+		}, fileCount
+	}
+
+	return nil, fileCount
 }
 
 // LogEntry represents a parsed log entry
@@ -244,32 +274,36 @@ func (lr *LogReader) GetDownloadProgress(downloadID string) (*ParsedProgress, er
 	}
 	defer f.Close()
 
-	const chunkSize = int64(32 * 1024)
-	stat, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
+	var lastPercentProgress *ParsedProgress
+	var lastGalleryProgress *ParsedProgress
+	fileCount := 0
 
-	offset := stat.Size() - chunkSize
-	if offset < 0 {
-		offset = 0
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
-	}
-
-	// Scan lines in reverse to find the last progress line.
-	lines := strings.Split(string(data), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		cleaned := strings.TrimSpace(StripANSI(lines[i]))
-		if p := parseProgressLine(cleaned); p != nil {
-			return p, nil
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		cleaned := strings.TrimSpace(StripANSI(scanner.Text()))
+		if cleaned == "" {
+			continue
 		}
+		if p := parseProgressLine(cleaned); p != nil {
+			lastPercentProgress = p
+		}
+		if p, count := parseGalleryDLProgressLine(cleaned, fileCount); p != nil {
+			fileCount = count
+			lastGalleryProgress = p
+		} else {
+			fileCount = count
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+
+	if lastPercentProgress != nil {
+		return lastPercentProgress, nil
+	}
+	if lastGalleryProgress != nil {
+		return lastGalleryProgress, nil
 	}
 
 	return nil, nil
