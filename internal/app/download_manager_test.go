@@ -93,6 +93,47 @@ func TestRetryDownload_Failed(t *testing.T) {
 	assert.Empty(t, download.ErrorMessage)
 }
 
+func TestRetryDownload_ClearsStaleOutput(t *testing.T) {
+	repo := newMockDownloadManagerRepo()
+	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+
+	download := &domain.Download{
+		ID:           "test-output",
+		URL:          "https://x.com/user",
+		Status:       domain.StatusFailed,
+		ErrorMessage: "rate limited",
+		FilePath:     "/tmp/completed/file.jpg",
+		Metadata:     `{"files":["/tmp/completed/file.jpg"],"title":"old"}`,
+		ProcessLog:   "old output",
+	}
+	repo.Create(download)
+
+	err := dm.RetryDownload(nil, "test-output")
+	require.NoError(t, err)
+	assert.Equal(t, domain.StatusQueued, download.Status)
+	assert.Empty(t, download.FilePath)
+	assert.Empty(t, download.Metadata)
+	assert.Empty(t, download.ProcessLog)
+	assert.Empty(t, download.ErrorMessage)
+}
+
+func TestRetryDownload_PreservesGalleryFilters(t *testing.T) {
+	repo := newMockDownloadManagerRepo()
+	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+
+	download := &domain.Download{
+		ID:       "test-filters",
+		URL:      "https://x.com/user",
+		Status:   domain.StatusFailed,
+		Metadata: `{"gallerydl_filters":"retweets=false|replies=false","files":["/tmp/old.jpg"]}`,
+	}
+	repo.Create(download)
+
+	err := dm.RetryDownload(nil, "test-filters")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"gallerydl_filters":"retweets=false|replies=false"}`, download.Metadata)
+}
+
 func TestRetryDownload_Cancelled(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
 	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)

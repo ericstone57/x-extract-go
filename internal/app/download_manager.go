@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -19,7 +20,7 @@ type DownloadManager struct {
 	config             *domain.DownloadConfig
 	logger             *zap.Logger
 	platformSemaphores map[domain.Platform]chan struct{} // Per-platform semaphores (limit=1 each)
-	activeCancels      sync.Map                         // downloadID -> context.CancelFunc for running downloads
+	activeCancels      sync.Map                          // downloadID -> context.CancelFunc for running downloads
 	mu                 sync.RWMutex
 }
 
@@ -258,10 +259,15 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 		return fmt.Errorf("download is already completed: %s", download.Status)
 	}
 
+	metadata := preserveRetryMetadata(download.Metadata)
+
 	// Reset download state
 	download.Status = domain.StatusQueued
 	download.RetryCount = 0
 	download.ErrorMessage = ""
+	download.FilePath = ""
+	download.Metadata = metadata
+	download.ProcessLog = ""
 	download.StartedAt = nil
 	download.CompletedAt = nil
 	download.UpdatedAt = time.Now()
@@ -274,4 +280,27 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 		dm.logger.Info("Download queued for retry", zap.String("id", id))
 	}
 	return nil
+}
+
+func preserveRetryMetadata(metadata string) string {
+	if metadata == "" {
+		return ""
+	}
+
+	var data map[string]interface{}
+	if err := json.Unmarshal([]byte(metadata), &data); err != nil {
+		return ""
+	}
+
+	filters, ok := data[domain.MetadataKeyGalleryFilters]
+	if !ok {
+		return ""
+	}
+
+	preserved := map[string]interface{}{domain.MetadataKeyGalleryFilters: filters}
+	encoded, err := json.Marshal(preserved)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
 }
