@@ -57,6 +57,28 @@ export interface Download {
   completed_at?: string;
 }
 
+// File produced by a completed download.
+export interface DownloadFile {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  content_type: string;
+  previewable: boolean;
+  preview_url?: string;
+  download_url: string;
+  modified_at: string;
+}
+
+export interface DownloadFilesResponse {
+  download_id: string;
+  files: DownloadFile[];
+}
+
+export interface SendFilesRequest {
+  file_ids?: string[];
+}
+
 // Statistics from API
 export interface DownloadStats {
   total: number;

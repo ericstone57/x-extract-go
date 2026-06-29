@@ -16,6 +16,7 @@ type Config struct {
 	Twitter      TwitterConfig      `mapstructure:"twitter"`
 	GalleryDL    GalleryDLConfig    `mapstructure:"gallerydl"`
 	Eagle        EagleConfig        `mapstructure:"eagle"`
+	Remote       RemoteConfig       `mapstructure:"remote"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Logging      LoggingConfig      `mapstructure:"logging"`
 }
@@ -24,6 +25,22 @@ type Config struct {
 type ServerConfig struct {
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
+}
+
+// RemoteConfig contains settings for safely controlling a home server remotely.
+type RemoteConfig struct {
+	Enabled                bool          `mapstructure:"enabled"`
+	AuthToken              string        `mapstructure:"auth_token"`
+	PublicBaseURL          string        `mapstructure:"public_base_url"`
+	AllowedOrigins         []string      `mapstructure:"allowed_origins"`
+	MaxPreviewSize         int64         `mapstructure:"max_preview_size"`
+	SendProvider           string        `mapstructure:"send_provider"`
+	TelegramBotEnabled     bool          `mapstructure:"telegram_bot_enabled"`
+	TelegramBotToken       string        `mapstructure:"telegram_bot_token"`
+	TelegramChatID         string        `mapstructure:"telegram_chat_id"`
+	TelegramAllowedChatIDs []int64       `mapstructure:"telegram_allowed_chat_ids"`
+	TelegramPollTimeout    time.Duration `mapstructure:"telegram_poll_timeout"`
+	SendMaxFileSize        int64         `mapstructure:"send_max_file_size"`
 }
 
 // DownloadConfig contains download-related configuration
@@ -216,6 +233,16 @@ func DefaultConfig() *Config {
 		Server: ServerConfig{
 			Host: "localhost",
 			Port: 9091,
+		},
+		Remote: RemoteConfig{
+			Enabled:             false,
+			AuthToken:           "",
+			PublicBaseURL:       "",
+			AllowedOrigins:      []string{},
+			MaxPreviewSize:      200 * 1024 * 1024,
+			SendProvider:        "none",
+			TelegramPollTimeout: 25 * time.Second,
+			SendMaxFileSize:     50 * 1024 * 1024,
 		},
 		Download: DownloadConfig{
 			BaseDir:               baseDir,

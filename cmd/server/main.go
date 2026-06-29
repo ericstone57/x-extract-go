@@ -120,6 +120,8 @@ func runServer() {
 		zap.String("version", "1.0.0"),
 		zap.String("host", config.Server.Host),
 		zap.Int("port", config.Server.Port),
+		zap.Bool("remote_enabled", config.Remote.Enabled),
+		zap.Bool("telegram_bot_enabled", config.Remote.TelegramBotEnabled),
 		zap.Bool("auto_exit_on_empty", config.Queue.AutoExitOnEmpty),
 		zap.Bool("telegram_takeout", config.Telegram.Takeout),
 		zap.String("telegram_profile", config.Telegram.Profile))
@@ -199,6 +201,7 @@ func runServer() {
 
 	// Initialize queue manager
 	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
+	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
 
 	// Start queue manager
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,8 +213,20 @@ func runServer() {
 		}
 	}
 
+	if config.Remote.TelegramBotEnabled {
+		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, log)
+		if err != nil {
+			log.Fatal("Failed to initialize Telegram remote-control bot", zap.Error(err))
+		}
+		go func() {
+			if err := telegramBot.Run(ctx); err != nil && err != context.Canceled {
+				log.Error("Telegram remote-control bot stopped", zap.Error(err))
+			}
+		}()
+	}
+
 	// Setup HTTP router
-	router := api.SetupRouterWithMultiLogger(queueMgr, downloadMgr, logAdapter, config.Download.LogsDir())
+	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, config.Download.LogsDir(), config)
 
 	// Create HTTP server
 	addr := fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port)

@@ -164,6 +164,37 @@ Features:
 - Filter by status
 - Retry failed downloads
 
+### Remote Control
+
+For a home Mac that you want to control from the office, enable the Telegram
+bot. The server polls Telegram outbound, so you do not need to expose the HTTP
+dashboard outside your home network.
+
+Example Telegram remote-control config:
+
+```yaml
+queue:
+  auto_exit_on_empty: false
+
+remote:
+  send_provider: telegram
+  telegram_bot_enabled: true
+  telegram_bot_token: "123456:bot-token"
+  telegram_chat_id: "123456789"
+  telegram_allowed_chat_ids:
+    - 123456789
+```
+
+Remote capabilities:
+- Forward a social post/link to the bot to queue a download
+- Use `/add <url>` or `/crawl <account_url>` to queue explicit links
+- Use `/status` or `/status <id>` to check the queue
+- Use `/files <id>` to review completed files
+- Use `/send <id>` to ask the bot to send completed files back to you
+
+Only chats listed in `telegram_allowed_chat_ids` or `telegram_chat_id` can
+control the server. Messages from other chats are ignored.
+
 ### CLI
 
 ```bash

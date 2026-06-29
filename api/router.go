@@ -11,6 +11,7 @@ import (
 	"github.com/yourusername/x-extract-go/api/handlers"
 	"github.com/yourusername/x-extract-go/api/middleware"
 	"github.com/yourusername/x-extract-go/internal/app"
+	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 	dashboard "github.com/yourusername/x-extract-go/web-dashboard"
 )
@@ -37,6 +38,18 @@ func SetupRouterWithMultiLogger(
 	logAdapter *logger.LoggerAdapter,
 	logsDir string,
 ) *gin.Engine {
+	defaultConfig := domain.DefaultConfig()
+	return SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, logsDir, defaultConfig)
+}
+
+// SetupRouterWithConfig sets up the HTTP router with runtime configuration.
+func SetupRouterWithConfig(
+	queueMgr *app.QueueManager,
+	downloadMgr *app.DownloadManager,
+	logAdapter *logger.LoggerAdapter,
+	logsDir string,
+	config *domain.Config,
+) *gin.Engine {
 	// Set Gin mode
 	gin.SetMode(gin.ReleaseMode)
 
@@ -45,7 +58,7 @@ func SetupRouterWithMultiLogger(
 	// Middleware
 	router.Use(middleware.Logger(logAdapter.GetSingleLogger()))
 	router.Use(middleware.Recovery(logAdapter.GetSingleLogger()))
-	router.Use(middleware.CORS())
+	router.Use(middleware.CORSWithOrigins(config.Remote.AllowedOrigins))
 
 	// Health endpoints
 	healthHandler := handlers.NewHealthHandler(queueMgr)
@@ -54,9 +67,17 @@ func SetupRouterWithMultiLogger(
 
 	// API v1 routes
 	v1 := router.Group("/api/v1")
+	v1.Use(middleware.RemoteAuth(config.Remote))
 	{
 		// Download endpoints
 		downloadHandler := handlers.NewDownloadHandler(queueMgr, downloadMgr, logAdapter.GetSingleLogger())
+		fileHandler := handlers.NewFileHandler(
+			queueMgr,
+			&config.Remote,
+			config.Download.CompletedDir(),
+			config.Download.IncomingDir(),
+			logAdapter.GetSingleLogger(),
+		)
 		logHandler := handlers.NewLogHandler(logsDir)
 		downloads := v1.Group("/downloads")
 		{
@@ -65,6 +86,10 @@ func SetupRouterWithMultiLogger(
 			downloads.GET("/stats", downloadHandler.GetStats)
 			downloads.GET("/:id", downloadHandler.GetDownload)
 			downloads.GET("/:id/progress", logHandler.GetDownloadProgress)
+			downloads.GET("/:id/files", fileHandler.ListFiles)
+			downloads.GET("/:id/files/:file_id/preview", fileHandler.PreviewFile)
+			downloads.GET("/:id/files/:file_id/download", fileHandler.DownloadFile)
+			downloads.POST("/:id/send", fileHandler.SendFiles)
 			downloads.POST("/:id/cancel", downloadHandler.CancelDownload)
 			downloads.POST("/:id/retry", downloadHandler.RetryDownload)
 			downloads.DELETE("/:id", downloadHandler.DeleteDownload)

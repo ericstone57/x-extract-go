@@ -1,16 +1,56 @@
 import type {
   Download,
   DownloadProgress,
+  DownloadFile,
+  DownloadFilesResponse,
   DownloadStats,
   CreateDownloadRequest,
   DownloadFilters,
   ApiError,
   ApiMessage,
+  SendFilesRequest,
 } from "./types";
 
 const API_BASE = "/api/v1";
+const REMOTE_TOKEN_KEY = "x-extract-remote-token";
+const REMOTE_TOKEN_COOKIE = "x_extract_remote_token";
 
 class ApiClient {
+  getRemoteToken(): string {
+    if (typeof window === "undefined") return "";
+    try {
+      return localStorage.getItem(REMOTE_TOKEN_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  setRemoteToken(token: string): void {
+    if (typeof window === "undefined") return;
+    const trimmed = token.trim();
+    try {
+      if (trimmed) {
+        localStorage.setItem(REMOTE_TOKEN_KEY, trimmed);
+        document.cookie = `${REMOTE_TOKEN_COOKIE}=${encodeURIComponent(trimmed)}; path=/; max-age=31536000; SameSite=Lax`;
+      } else {
+        localStorage.removeItem(REMOTE_TOKEN_KEY);
+        document.cookie = `${REMOTE_TOKEN_COOKIE}=; path=/; max-age=0; SameSite=Lax`;
+      }
+    } catch {}
+  }
+
+  withAuthParam(url: string): string {
+    const token = this.getRemoteToken();
+    if (!token) return url;
+    const separator = url.includes("?") ? "&" : "?";
+    return `${url}${separator}token=${encodeURIComponent(token)}`;
+  }
+
+  private authHeaders(): Record<string, string> {
+    const token = this.getRemoteToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }
+
   private async request<T>(
     endpoint: string,
     options: RequestInit = {}
@@ -20,6 +60,7 @@ class ApiClient {
       ...options,
       headers: {
         "Content-Type": "application/json",
+        ...this.authHeaders(),
         ...options.headers,
       },
     });
@@ -83,6 +124,22 @@ class ApiClient {
     }
   }
 
+  async getDownloadFiles(id: string): Promise<DownloadFile[]> {
+    const data = await this.request<DownloadFilesResponse>(`/downloads/${id}/files`);
+    return data.files;
+  }
+
+  async sendDownloadFiles(id: string, data: SendFilesRequest = {}): Promise<ApiMessage> {
+    return this.request<ApiMessage>(`/downloads/${id}/send`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  fileURL(url: string): string {
+    return this.withAuthParam(url);
+  }
+
   // Stats
   async getStats(): Promise<DownloadStats> {
     return this.request<DownloadStats>("/downloads/stats");
@@ -100,6 +157,7 @@ class ApiClient {
         method: "GET",
         signal: controller.signal,
         cache: "no-store",
+        headers: this.authHeaders(),
       });
 
       clearTimeout(timeoutId);
@@ -116,4 +174,3 @@ class ApiClient {
 }
 
 export const api = new ApiClient();
-

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/yourusername/x-extract-go/internal/domain"
@@ -51,6 +52,14 @@ func LoadConfig() (*domain.Config, error) {
 	v.SetDefault("gallerydl.sleep_429", "60")
 	v.SetDefault("gallerydl.max_runtime", "90m")
 	v.SetDefault("gallerydl.max_rate_limit_waits", 1)
+	v.SetDefault("remote.enabled", false)
+	v.SetDefault("remote.allowed_origins", []string{})
+	v.SetDefault("remote.max_preview_size", 200*1024*1024)
+	v.SetDefault("remote.send_provider", "none")
+	v.SetDefault("remote.telegram_bot_enabled", false)
+	v.SetDefault("remote.telegram_allowed_chat_ids", []int64{})
+	v.SetDefault("remote.telegram_poll_timeout", "25s")
+	v.SetDefault("remote.send_max_file_size", 50*1024*1024)
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
@@ -85,6 +94,14 @@ func LoadConfig() (*domain.Config, error) {
 		userViper.SetDefault("gallerydl.sleep_429", "60")
 		userViper.SetDefault("gallerydl.max_runtime", "90m")
 		userViper.SetDefault("gallerydl.max_rate_limit_waits", 1)
+		userViper.SetDefault("remote.enabled", false)
+		userViper.SetDefault("remote.allowed_origins", []string{})
+		userViper.SetDefault("remote.max_preview_size", 200*1024*1024)
+		userViper.SetDefault("remote.send_provider", "none")
+		userViper.SetDefault("remote.telegram_bot_enabled", false)
+		userViper.SetDefault("remote.telegram_allowed_chat_ids", []int64{})
+		userViper.SetDefault("remote.telegram_poll_timeout", "25s")
+		userViper.SetDefault("remote.send_max_file_size", 50*1024*1024)
 		if err := userViper.ReadInConfig(); err == nil {
 			// Merge user config on top of system config
 			if err := userViper.Unmarshal(config); err == nil {
@@ -118,6 +135,36 @@ server:
   host: localhost
   # Port for the HTTP server and web dashboard
   port: 9091
+
+# Remote-control settings
+remote:
+  # Require token authentication for API/file control endpoints.
+  # This can stay false if Telegram is the only remote interface.
+  enabled: false
+
+  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param
+  auth_token: ""
+
+  # Optional public base URL used by clients when displaying shareable links
+  public_base_url: ""
+
+  # CORS origins for browser access through a reverse proxy. Empty = same-origin/local defaults.
+  allowed_origins: []
+
+  # Maximum bytes allowed for inline preview responses
+  max_preview_size: 209715200
+
+  # File delivery provider: none or telegram
+  send_provider: none
+
+  # Telegram Bot API remote-control settings. The server uses outbound polling;
+  # no inbound port, VPN, tunnel, or public dashboard is required.
+  telegram_bot_enabled: false
+  telegram_bot_token: ""
+  telegram_chat_id: ""
+  telegram_allowed_chat_ids: []
+  telegram_poll_timeout: 25s
+  send_max_file_size: 52428800
 
 # Download settings
 download:
@@ -367,6 +414,41 @@ func validateConfig(config *domain.Config) error {
 		config.Logging.Level = "info"
 	}
 
+	if config.Remote.Enabled && config.Remote.AuthToken == "" {
+		return fmt.Errorf("remote auth token is required when remote.enabled is true")
+	}
+
+	if config.Remote.MaxPreviewSize <= 0 {
+		config.Remote.MaxPreviewSize = 200 * 1024 * 1024
+	}
+
+	if config.Remote.SendProvider == "" {
+		config.Remote.SendProvider = "none"
+	}
+	if config.Remote.TelegramBotEnabled && config.Remote.SendProvider == "none" {
+		config.Remote.SendProvider = "telegram"
+	}
+	if config.Remote.SendProvider != "none" && config.Remote.SendProvider != "telegram" {
+		return fmt.Errorf("unsupported remote send provider: %s", config.Remote.SendProvider)
+	}
+	if config.Remote.SendProvider == "telegram" || config.Remote.TelegramBotEnabled {
+		if config.Remote.TelegramBotToken == "" {
+			return fmt.Errorf("telegram remote control requires telegram_bot_token")
+		}
+	}
+	if config.Remote.SendProvider == "telegram" && config.Remote.TelegramChatID == "" && len(config.Remote.TelegramAllowedChatIDs) == 0 {
+		return fmt.Errorf("telegram remote sender requires telegram_chat_id or telegram_allowed_chat_ids")
+	}
+	if config.Remote.TelegramBotEnabled && len(config.Remote.TelegramAllowedChatIDs) == 0 && config.Remote.TelegramChatID == "" {
+		return fmt.Errorf("telegram bot remote control requires telegram_allowed_chat_ids or telegram_chat_id")
+	}
+	if config.Remote.TelegramPollTimeout <= 0 {
+		config.Remote.TelegramPollTimeout = 25 * time.Second
+	}
+	if config.Remote.SendMaxFileSize <= 0 {
+		config.Remote.SendMaxFileSize = 50 * 1024 * 1024
+	}
+
 	return nil
 }
 
@@ -381,6 +463,7 @@ func SaveConfig(config *domain.Config, path string) error {
 	v.Set("queue", config.Queue)
 	v.Set("telegram", config.Telegram)
 	v.Set("twitter", config.Twitter)
+	v.Set("remote", config.Remote)
 	v.Set("eagle", config.Eagle)
 	v.Set("notification", config.Notification)
 	v.Set("logging", config.Logging)
@@ -510,6 +593,7 @@ func GenerateDefaultConfig() ([]byte, error) {
 	v.Set("queue", config.Queue)
 	v.Set("telegram", config.Telegram)
 	v.Set("twitter", config.Twitter)
+	v.Set("remote", config.Remote)
 	v.Set("eagle", config.Eagle)
 	v.Set("notification", config.Notification)
 	v.Set("logging", config.Logging)

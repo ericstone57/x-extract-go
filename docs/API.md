@@ -8,7 +8,52 @@ http://localhost:8080/api/v1
 
 ## Authentication
 
-Currently, the API does not require authentication. This may be added in future versions.
+Local-only installs do not require HTTP API authentication by default. If you
+also expose the HTTP API, set `remote.enabled: true` and `remote.auth_token` in
+config. The API then accepts the token in any of these forms:
+
+```bash
+Authorization: Bearer <token>
+X-Remote-Token: <token>
+Cookie: x_extract_remote_token=<token>
+?token=<token>
+```
+
+Telegram bot remote control does not require exposing the HTTP API.
+
+## Telegram Bot Remote Control
+
+Enable outbound Telegram polling to control a home server without opening an
+inbound port:
+
+```yaml
+queue:
+  auto_exit_on_empty: false
+
+remote:
+  send_provider: telegram
+  telegram_bot_enabled: true
+  telegram_bot_token: "123456:bot-token"
+  telegram_chat_id: "123456789"
+  telegram_allowed_chat_ids:
+    - 123456789
+```
+
+Supported bot actions:
+
+```text
+Forward a post/link       Queue any URLs found in the message
+/add <url>                Queue a link
+/crawl <account_url>      Queue an account or timeline URL
+/status                   Show queue summary and recent tasks
+/status <id>              Show one task
+/files <id>               List completed files
+/send <id> [file_id ...]  Send files back through Telegram
+/cancel <id>              Cancel queued/running task
+/retry <id>               Retry failed/cancelled task
+```
+
+Only configured chat IDs can control the bot. Unauthorized chats are ignored.
 
 ## Endpoints
 
@@ -118,6 +163,62 @@ Get details of a specific download.
   "created_at": "2024-01-14T10:30:00Z",
   "started_at": "2024-01-14T10:30:05Z",
   "completed_at": "2024-01-14T10:31:00Z"
+}
+```
+
+#### GET /api/v1/downloads/:id/files
+
+List files produced by a completed download.
+
+**Response:** `200 OK`
+```json
+{
+  "download_id": "550e8400",
+  "files": [
+    {
+      "id": "0",
+      "name": "file.mp4",
+      "path": "/Users/me/Downloads/x-download/completed/file.mp4",
+      "size": 1048576,
+      "content_type": "video/mp4",
+      "previewable": true,
+      "preview_url": "/api/v1/downloads/550e8400/files/0/preview",
+      "download_url": "/api/v1/downloads/550e8400/files/0/download",
+      "modified_at": "2026-06-29T10:30:00Z"
+    }
+  ]
+}
+```
+
+#### GET /api/v1/downloads/:id/files/:file_id/preview
+
+Preview an image, video, audio, text, or JSON file in the browser. Preview
+responses are limited by `remote.max_preview_size`.
+
+#### GET /api/v1/downloads/:id/files/:file_id/download
+
+Download a completed file as an attachment.
+
+#### POST /api/v1/downloads/:id/send
+
+Send completed files through the configured remote sender. When
+`remote.send_provider: telegram`, the server sends documents through Telegram
+Bot API using `remote.telegram_bot_token` and `remote.telegram_chat_id`.
+
+**Request Body:**
+```json
+{
+  "file_ids": ["0", "1"]
+}
+```
+
+If `file_ids` is omitted, all files for the download are sent.
+
+**Response:** `200 OK`
+```json
+{
+  "message": "files sent",
+  "sent": 2
 }
 ```
 

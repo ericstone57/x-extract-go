@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { Fragment, useState, useMemo, useEffect } from "react";
 import {
   Table,
   TableBody,
@@ -15,12 +15,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
-import type { Download, DownloadProgress } from "@/lib/types";
+import type { Download, DownloadFile, DownloadProgress } from "@/lib/types";
 import { STATUS_COLORS, STATUS_LABELS, PLATFORM_LABELS } from "@/lib/types";
 import {
   formatDate,
   truncateUrl,
   formatDuration,
+  formatBytes,
   calculateDuration,
   parseMetadata,
   getFileName,
@@ -41,6 +42,9 @@ import {
   User,
   List,
   Folder,
+  Eye,
+  DownloadCloud,
+  Send,
 } from "lucide-react";
 
 function DownloadProgressBar({ id }: { id: string }) {
@@ -77,6 +81,121 @@ function DownloadProgressBar({ id }: { id: string }) {
 
   return (
     <p className="font-mono text-xs text-muted-foreground">{parts.join(" · ")}</p>
+  );
+}
+
+function DownloadFilesPanel({ download }: { download: Download }) {
+  const [files, setFiles] = useState<DownloadFile[]>([]);
+  const [loading, setLoading] = useState(download.status === "completed");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const { addToast } = useToast();
+
+  useEffect(() => {
+    let cancelled = false;
+    if (download.status !== "completed") {
+      setLoading(false);
+      return;
+    }
+
+    const loadFiles = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const result = await api.getDownloadFiles(download.id);
+        if (!cancelled) setFiles(result);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load files");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    loadFiles();
+    return () => {
+      cancelled = true;
+    };
+  }, [download.id, download.status]);
+
+  const handleSend = async () => {
+    setSending(true);
+    try {
+      const result = await api.sendDownloadFiles(download.id);
+      addToast({ type: "success", title: "Send requested", description: result.message });
+    } catch (err) {
+      addToast({
+        type: "error",
+        title: "Send failed",
+        description: err instanceof Error ? err.message : "Remote sender is not configured",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (loading) {
+    return <p className="pl-6 text-sm text-muted-foreground">Loading files...</p>;
+  }
+
+  if (error) {
+    return <p className="pl-6 text-sm text-destructive">{error}</p>;
+  }
+
+  if (files.length === 0) {
+    return <p className="pl-6 text-sm text-muted-foreground">No files found on disk.</p>;
+  }
+
+  return (
+    <div className="pl-6 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          {files.length} file{files.length !== 1 ? "s" : ""} · {formatBytes(files.reduce((sum, file) => sum + file.size, 0))}
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleSend}
+          disabled={sending}
+          title="Send files through the configured remote sender"
+        >
+          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          Send
+        </Button>
+      </div>
+      <div className="space-y-1">
+        {files.map((file) => (
+          <div key={file.id} className="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2 text-sm">
+            <div className="flex min-w-0 items-center gap-2">
+              <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <p className="truncate font-mono text-xs" title={file.name}>{file.name}</p>
+                <p className="text-xs text-muted-foreground">{formatBytes(file.size)} · {file.content_type}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {file.previewable && file.preview_url && (
+                <a
+                  href={api.fileURL(file.preview_url)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent"
+                  title="Preview"
+                >
+                  <Eye className="h-4 w-4" />
+                </a>
+              )}
+              <a
+                href={api.fileURL(file.download_url)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-accent"
+                title="Download"
+              >
+                <DownloadCloud className="h-4 w-4" />
+              </a>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -350,9 +469,8 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
               const isLoading = actionLoading === download.id;
 
               return (
-                <>
+                <Fragment key={download.id}>
                   <TableRow
-                    key={download.id}
                     className={`${selectedIds.has(download.id) ? "bg-muted/50" : ""} ${isLoading ? "opacity-50" : ""}`}
                   >
                     <TableCell onClick={(e) => e.stopPropagation()}>
@@ -485,22 +603,26 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                       <TableCell colSpan={8} className="p-4">
                         <div className="space-y-3">
                           {/* Files */}
-                          {files.length > 0 && (
+                          {(files.length > 0 || download.status === "completed") && (
                             <>
                               <div className="flex items-center gap-2 font-medium text-sm">
                                 <Folder className="h-4 w-4" />
-                                <span>Downloaded Files ({files.length})</span>
+                                <span>Downloaded Files</span>
                               </div>
-                              <div className="pl-6 space-y-1">
-                                {files.map((filePath, index) => (
-                                  <div key={index} className="flex items-center gap-2 text-sm">
-                                    <FileText className="h-3 w-3 text-muted-foreground" />
-                                    <span className="font-mono text-xs truncate max-w-[600px]" title={filePath}>
-                                      {getFileName(filePath)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
+                              {download.status === "completed" ? (
+                                <DownloadFilesPanel download={download} />
+                              ) : (
+                                <div className="pl-6 space-y-1">
+                                  {files.map((filePath, index) => (
+                                    <div key={index} className="flex items-center gap-2 text-sm">
+                                      <FileText className="h-3 w-3 text-muted-foreground" />
+                                      <span className="font-mono text-xs truncate max-w-[600px]" title={filePath}>
+                                        {getFileName(filePath)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </>
                           )}
 
@@ -550,7 +672,7 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                       </TableCell>
                     </TableRow>
                   )}
-                </>
+                </Fragment>
               );
             })}
           </TableBody>

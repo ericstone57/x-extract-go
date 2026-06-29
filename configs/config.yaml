@@ -12,6 +12,37 @@ server:
   # Port for the HTTP server and web dashboard
   port: 9091
 
+# Remote-control settings
+# Recommended home setup: enable Telegram bot polling and keep the HTTP dashboard local.
+remote:
+  # Require token authentication for API/file control endpoints.
+  # This can stay false when Telegram is the only remote interface.
+  enabled: false
+
+  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param
+  auth_token: ""
+
+  # Optional public base URL used by clients when displaying shareable links
+  public_base_url: ""
+
+  # CORS origins for browser access through a reverse proxy. Empty = same-origin/local defaults.
+  allowed_origins: []
+
+  # Maximum bytes allowed for inline preview responses
+  max_preview_size: 209715200
+
+  # File delivery provider: none or telegram
+  send_provider: none
+
+  # Telegram Bot API remote-control settings. The server uses outbound polling;
+  # no inbound port, VPN, tunnel, or public dashboard is required.
+  telegram_bot_enabled: false
+  telegram_bot_token: ""
+  telegram_chat_id: ""
+  telegram_allowed_chat_ids: []
+  telegram_poll_timeout: 25s
+  send_max_file_size: 52428800
+
 # Download settings
 download:
   # Base directory for all downloads and data

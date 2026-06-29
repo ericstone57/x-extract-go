@@ -56,6 +56,19 @@ type Download struct {
 	CompletedAt  *time.Time     `json:"completed_at,omitempty"`
 }
 
+// DownloadFile represents a file produced by a completed download.
+type DownloadFile struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	Size        int64     `json:"size"`
+	ContentType string    `json:"content_type"`
+	Previewable bool      `json:"previewable"`
+	PreviewURL  string    `json:"preview_url,omitempty"`
+	DownloadURL string    `json:"download_url"`
+	ModifiedAt  time.Time `json:"modified_at"`
+}
+
 // NewDownload creates a new download task
 func NewDownload(url string, platform Platform, mode DownloadMode) *Download {
 	return &Download{
