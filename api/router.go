@@ -86,6 +86,7 @@ func SetupRouterWithConfig(
 			downloads.GET("/stats", downloadHandler.GetStats)
 			downloads.GET("/:id", downloadHandler.GetDownload)
 			downloads.GET("/:id/progress", logHandler.GetDownloadProgress)
+			downloads.GET("/:id/logs", logHandler.GetDownloadLog)
 			downloads.GET("/:id/files", fileHandler.ListFiles)
 			downloads.GET("/:id/files/:file_id/preview", fileHandler.PreviewFile)
 			downloads.GET("/:id/files/:file_id/download", fileHandler.DownloadFile)

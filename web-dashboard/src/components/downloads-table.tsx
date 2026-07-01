@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useState, useMemo, useEffect } from "react";
+import dynamic from "next/dynamic";
 import {
   Table,
   TableBody,
@@ -45,7 +46,20 @@ import {
   Eye,
   DownloadCloud,
   Send,
+  Terminal,
 } from "lucide-react";
+
+const LazyLogViewer = dynamic(
+  () => import("@melloware/react-logviewer").then((mod) => mod.LazyLog),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-80 items-center justify-center rounded-md border bg-background text-sm text-muted-foreground">
+        Loading log viewer...
+      </div>
+    ),
+  }
+);
 
 function DownloadProgressBar({ id }: { id: string }) {
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -194,6 +208,69 @@ function DownloadFilesPanel({ download }: { download: Download }) {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function DownloadLogPanel({ download }: { download: Download }) {
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    if (download.status !== "processing") return;
+
+    const interval = setInterval(() => {
+      setRefresh((value) => value + 1);
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [download.status]);
+
+  const baseUrl = api.downloadLogURL(download.id);
+  const separator = baseUrl.includes("?") ? "&" : "?";
+  const logUrl = `${baseUrl}${separator}refresh=${refresh}`;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-medium text-sm">
+          <Terminal className="h-4 w-4" />
+          <span>Download Log</span>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setRefresh((value) => value + 1)}
+          title="Reload log"
+        >
+          <RefreshCw className="h-4 w-4" />
+          Reload
+        </Button>
+      </div>
+      <div className="h-80 overflow-hidden rounded-md border bg-background">
+        <LazyLogViewer
+          key={logUrl}
+          url={logUrl}
+          height={320}
+          caseInsensitive
+          enableSearch
+          enableSearchNavigation
+          enableLineNumbers
+          enableLinks
+          follow={download.status === "processing"}
+          selectableLines
+          extraLines={1}
+          rowHeight={20}
+          style={{
+            background: "hsl(var(--background))",
+            color: "hsl(var(--foreground))",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+            fontSize: 12,
+          }}
+          containerStyle={{
+            background: "hsl(var(--background))",
+          }}
+        />
       </div>
     </div>
   );
@@ -633,6 +710,9 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                               <DownloadProgressBar id={download.id} />
                             </div>
                           )}
+
+                          {/* Download log */}
+                          <DownloadLogPanel download={download} />
 
                           {/* Full error message */}
                           {download.error_message && (

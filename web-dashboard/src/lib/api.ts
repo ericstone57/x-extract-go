@@ -124,6 +124,10 @@ class ApiClient {
     }
   }
 
+  downloadLogURL(id: string): string {
+    return this.withAuthParam(`${API_BASE}/downloads/${encodeURIComponent(id)}/logs`);
+  }
+
   async getDownloadFiles(id: string): Promise<DownloadFile[]> {
     const data = await this.request<DownloadFilesResponse>(`/downloads/${id}/files`);
     return data.files;

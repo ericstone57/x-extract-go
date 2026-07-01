@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -145,6 +147,10 @@ func (h *LogHandler) GetDownloadProgress(c *gin.Context) {
 
 	progress, err := h.logReader.GetDownloadProgress(downloadID)
 	if err != nil {
+		if errors.Is(err, logger.ErrInvalidDownloadID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid download id"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read progress"})
 		return
 	}
@@ -164,6 +170,40 @@ func (h *LogHandler) GetDownloadProgress(c *gin.Context) {
 		"files":      progress.Files,
 		"message":    progress.Message,
 	})
+}
+
+// GetDownloadLog handles GET /api/v1/downloads/:id/logs
+// It returns the raw per-download log file as text/plain for browser log viewers.
+func (h *LogHandler) GetDownloadLog(c *gin.Context) {
+	downloadID := c.Param("id")
+	if downloadID == "" {
+		c.String(http.StatusBadRequest, "missing download id")
+		return
+	}
+
+	logPath, err := h.logReader.GetDownloadLogPath(downloadID)
+	if err != nil {
+		if errors.Is(err, logger.ErrInvalidDownloadID) {
+			c.String(http.StatusBadRequest, "invalid download id")
+			return
+		}
+		c.String(http.StatusInternalServerError, "failed to resolve log path")
+		return
+	}
+
+	if _, err := os.Stat(logPath); err != nil {
+		if os.IsNotExist(err) {
+			c.Header("Cache-Control", "no-store")
+			c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte("No log file has been written for this download yet.\n"))
+			return
+		}
+		c.String(http.StatusInternalServerError, "failed to read log file")
+		return
+	}
+
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "text/plain; charset=utf-8")
+	c.File(logPath)
 }
 
 // ExportLogs handles GET /api/v1/logs/:category/export

@@ -3,6 +3,7 @@ package logger
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,9 @@ import (
 )
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+var safeDownloadIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+var ErrInvalidDownloadID = errors.New("invalid download id")
 
 // ParsedProgress holds the key fields extracted from a downloader progress line.
 type ParsedProgress struct {
@@ -117,6 +121,14 @@ func (lr *LogReader) GetLogPath(category LogCategory, date time.Time) string {
 // GetTodayLogPath returns the path to today's log file for a category
 func (lr *LogReader) GetTodayLogPath(category LogCategory) string {
 	return lr.GetLogPath(category, time.Now())
+}
+
+// GetDownloadLogPath returns the isolated per-download log file path.
+func (lr *LogReader) GetDownloadLogPath(downloadID string) (string, error) {
+	if downloadID == "" || !safeDownloadIDRe.MatchString(downloadID) {
+		return "", ErrInvalidDownloadID
+	}
+	return filepath.Join(lr.logsDir, "dl-"+downloadID+".log"), nil
 }
 
 // isRawTextCategory returns true if the category uses raw text format
@@ -263,7 +275,10 @@ func StripANSI(s string) string {
 // strips ANSI codes, and returns the most recent parsed progress fields.
 // Each download has its own file so parallel downloads never interleave.
 func (lr *LogReader) GetDownloadProgress(downloadID string) (*ParsedProgress, error) {
-	logPath := filepath.Join(lr.logsDir, "dl-"+downloadID+".log")
+	logPath, err := lr.GetDownloadLogPath(downloadID)
+	if err != nil {
+		return nil, err
+	}
 
 	f, err := os.Open(logPath)
 	if err != nil {
