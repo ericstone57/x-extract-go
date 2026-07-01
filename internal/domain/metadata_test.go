@@ -164,4 +164,3 @@ func TestMediaMetadata_ToMap_EmptyTags(t *testing.T) {
 	assert.True(t, ok)
 	assert.Empty(t, tags)
 }
-

@@ -91,7 +91,6 @@ func GetFirstStringFromMap(data map[string]interface{}, keys ...string) string {
 	return ""
 }
 
-
 // DownloadLogger provides common download log file operations.
 // Embed this in downloader structs to share log file management.
 type DownloadLogger struct {

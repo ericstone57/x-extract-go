@@ -121,4 +121,3 @@ func (m *MediaMetadata) ToEagleItem(filePath string) *EagleItem {
 		Annotation: m.Description,
 	}
 }
-

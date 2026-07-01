@@ -13,4 +13,3 @@ func GetDashboardFS() fs.FS {
 	dashboard, _ := fs.Sub(dashboardFS, "build")
 	return dashboard
 }
-

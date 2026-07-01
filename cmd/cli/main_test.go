@@ -165,4 +165,3 @@ func TestExtractIDsFromDownload_NonTelegramURL(t *testing.T) {
 	assert.Equal(t, "", channelID)
 	assert.Equal(t, "", msgID)
 }
-
