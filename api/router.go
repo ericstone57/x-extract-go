@@ -65,6 +65,11 @@ func SetupRouterWithConfig(
 	router.GET("/health", healthHandler.Health)
 	router.GET("/ready", healthHandler.Ready)
 
+	// Apple Shortcuts can post Telegram Bot API-shaped requests here by changing
+	// only the host from api.telegram.org to this server.
+	telegramShortcutHandler := handlers.NewTelegramShortcutHandler(queueMgr, &config.Remote, logAdapter.GetSingleLogger())
+	router.POST("/bot:token/sendMessage", telegramShortcutHandler.SendMessage)
+
 	// API v1 routes
 	v1 := router.Group("/api/v1")
 	v1.Use(middleware.RemoteAuth(config.Remote))

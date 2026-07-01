@@ -191,6 +191,10 @@ Remote capabilities:
 - Use `/status` or `/status <id>` to check the queue
 - Use `/files <id>` to review completed files
 - Use `/send <id>` to ask the bot to send completed files back to you
+- For Apple Shortcuts that previously posted to Telegram Bot API
+  `sendMessage`, post the same form fields to
+  `http://localhost:9091/bot<BOT_TOKEN>/sendMessage` so x-extract can queue
+  the URL before forwarding the message to Telegram
 
 Only chats listed in `telegram_allowed_chat_ids` or `telegram_chat_id` can
 control the server. Messages from other chats are ignored.

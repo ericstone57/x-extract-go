@@ -55,6 +55,22 @@ Forward a post/link       Queue any URLs found in the message
 
 Only configured chat IDs can control the bot. Unauthorized chats are ignored.
 
+### Apple Shortcuts `sendMessage` Compatibility
+
+Messages created by calling Telegram's real Bot API `sendMessage` with the same
+bot token are outgoing bot messages, so Telegram does not return them to the bot
+through polling. For Shortcuts, post the same form body to x-extract instead:
+
+```text
+POST http://localhost:9091/bot<BOT_TOKEN>/sendMessage
+Content-Type: application/x-www-form-urlencoded
+
+chat_id=<CHAT_ID>&text=<URL>&disable_web_page_preview=false
+```
+
+x-extract validates the bot token and allowed `chat_id`, queues any URLs found
+in `text`, then forwards the visible message to Telegram.
+
 ## Endpoints
 
 ### Health Check
