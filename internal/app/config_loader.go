@@ -198,6 +198,10 @@ download:
   # Automatically start download workers when server starts
   auto_start_workers: true
 
+  # Skip fallback scanning of completed/ when adding a URL.
+  # Useful when completed/ contains many files and DB-based de-dup is enough.
+  skip_completed_dir_dedup: false
+
   # Auto-install external tools (yt-dlp, tdl, gallery-dl) if not found in PATH
   # Set to false to require manual installation
   auto_install: true
@@ -349,6 +353,7 @@ logging:
 // expandPaths expands environment variables in path configurations
 func expandPaths(config *domain.Config) *domain.Config {
 	config.Download.BaseDir = expandPath(config.Download.BaseDir)
+	config.Download.LogsDirPath = expandPath(config.Download.LogsDirPath)
 	config.Queue.DatabasePath = expandPath(config.Queue.DatabasePath)
 	config.Telegram.StoragePath = expandPath(config.Telegram.StoragePath)
 	config.Twitter.CookieFile = expandPath(config.Twitter.CookieFile)
@@ -527,6 +532,10 @@ func SaveConfig(config *domain.Config, path string) error {
 // MigrateOldStructure migrates files from old directory structure to new structure
 // This provides backward compatibility for existing installations
 func MigrateOldStructure(config *domain.Config) error {
+	if config.Download.SkipOldMigration {
+		return nil
+	}
+
 	baseDir := config.Download.BaseDir
 
 	// Check if old structure exists (files directly in base_dir)

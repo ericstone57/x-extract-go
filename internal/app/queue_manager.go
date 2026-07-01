@@ -16,6 +16,8 @@ import (
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
+const fileExistCheckTimeout = 2 * time.Second
+
 // IsDockerMode returns true if running in Docker mode
 func IsDockerMode() bool {
 	return os.Getenv("DOCKER_MODE") == "1"
@@ -23,18 +25,24 @@ func IsDockerMode() bool {
 
 // QueueManager manages the download queue
 type QueueManager struct {
-	repo           domain.DownloadRepository
-	downloadMgr    *DownloadManager
-	config         *domain.QueueConfig
-	multiLogger    *logger.MultiLogger
-	completedDir   string // Path to completed downloads directory for file-based dedup
-	mu             sync.RWMutex
-	running        bool
-	stopChan       chan struct{}
-	exitChan       chan struct{} // Signals when auto-exit is triggered
-	workerWg       sync.WaitGroup
-	processingURLs sync.Map   // In-memory guard: URL -> bool, prevents double-dispatch
-	addMu          sync.Mutex // Serializes AddDownload calls for atomic duplicate check+create
+	repo                  domain.DownloadRepository
+	downloadMgr           *DownloadManager
+	config                *domain.QueueConfig
+	multiLogger           *logger.MultiLogger
+	completedDir          string // Path to completed downloads directory for file-based dedup
+	skipCompletedDirDedup bool
+	mu                    sync.RWMutex
+	running               bool
+	stopChan              chan struct{}
+	exitChan              chan struct{} // Signals when auto-exit is triggered
+	workerWg              sync.WaitGroup
+	processingURLs        sync.Map   // In-memory guard: URL -> bool, prevents double-dispatch
+	addMu                 sync.Mutex // Serializes AddDownload calls for atomic duplicate check+create
+}
+
+// SetSkipCompletedDirDedup disables fallback file scanning for large completed directories.
+func (qm *QueueManager) SetSkipCompletedDirDedup(skip bool) {
+	qm.skipCompletedDirDedup = skip
 }
 
 // NewQueueManager creates a new queue manager
@@ -178,7 +186,14 @@ func (qm *QueueManager) AddDownload(url string, platform domain.Platform, mode d
 	if completed != nil {
 		// Check if file exists on disk
 		if completed.FilePath != "" {
-			if _, statErr := os.Stat(completed.FilePath); statErr == nil {
+			exists, timedOut := fileExistsWithin(completed.FilePath, fileExistCheckTimeout)
+			if timedOut && qm.multiLogger != nil {
+				qm.multiLogger.LogQueueEvent("download_file_exists_check_timeout",
+					zap.String("download_id", completed.ID),
+					zap.String("url", url),
+					zap.String("file_path", completed.FilePath))
+			}
+			if exists {
 				// File exists, return existing completed download
 				if qm.multiLogger != nil {
 					qm.multiLogger.LogQueueEvent("download_already_completed",
@@ -200,19 +215,21 @@ func (qm *QueueManager) AddDownload(url string, platform domain.Platform, mode d
 
 	// Scan completed directory for files matching this URL's content ID
 	// This catches cases where DB record is missing/incomplete but files exist on disk
-	if foundFile := qm.scanCompletedDirForURL(url, platform); foundFile != "" {
-		if qm.multiLogger != nil {
-			qm.multiLogger.LogQueueEvent("download_found_in_completed_dir",
-				zap.String("url", url),
-				zap.String("found_file", foundFile))
+	if !qm.skipCompletedDirDedup {
+		if foundFile := qm.scanCompletedDirForURL(url, platform); foundFile != "" {
+			if qm.multiLogger != nil {
+				qm.multiLogger.LogQueueEvent("download_found_in_completed_dir",
+					zap.String("url", url),
+					zap.String("found_file", foundFile))
+			}
+			// Create a completed download record so future checks can use the DB
+			download := domain.NewDownload(url, platform, mode)
+			download.MarkCompleted(foundFile)
+			if err := qm.repo.Create(download); err != nil {
+				return nil, fmt.Errorf("failed to create completed download record: %w", err)
+			}
+			return download, nil
 		}
-		// Create a completed download record so future checks can use the DB
-		download := domain.NewDownload(url, platform, mode)
-		download.MarkCompleted(foundFile)
-		if err := qm.repo.Create(download); err != nil {
-			return nil, fmt.Errorf("failed to create completed download record: %w", err)
-		}
-		return download, nil
 	}
 
 	// Create download
@@ -427,7 +444,13 @@ func (qm *QueueManager) processQueue(ctx context.Context) {
 func (qm *QueueManager) skipIfFileExists(download *domain.Download) bool {
 	// Check if we have a file path and it exists
 	if download.FilePath != "" {
-		if _, err := os.Stat(download.FilePath); err == nil {
+		exists, timedOut := fileExistsWithin(download.FilePath, fileExistCheckTimeout)
+		if timedOut && qm.multiLogger != nil {
+			qm.multiLogger.LogQueueEvent("queued_file_exists_check_timeout",
+				zap.String("id", download.ID),
+				zap.String("file_path", download.FilePath))
+		}
+		if exists {
 			// File exists, mark as completed
 			download.MarkCompleted(download.FilePath)
 			if err := qm.repo.Update(download); err != nil {
@@ -446,6 +469,26 @@ func (qm *QueueManager) skipIfFileExists(download *domain.Download) bool {
 		}
 	}
 	return false
+}
+
+func fileExistsWithin(path string, timeout time.Duration) (bool, bool) {
+	if timeout <= 0 {
+		_, err := os.Stat(path)
+		return err == nil, false
+	}
+
+	result := make(chan bool, 1)
+	go func() {
+		_, err := os.Stat(path)
+		result <- err == nil
+	}()
+
+	select {
+	case exists := <-result:
+		return exists, false
+	case <-time.After(timeout):
+		return false, true
+	}
 }
 
 // scanCompletedDirForURL scans the completed directory for files matching a URL's content ID.
@@ -490,6 +533,7 @@ func (qm *QueueManager) scanCompletedDirForURL(url string, platform domain.Platf
 // extractContentIDFromURL extracts a unique content identifier from a download URL.
 // For Twitter: the tweet ID (last numeric path segment)
 // For Telegram: the message ID (last path segment)
+// For Threads: the post shortcode after /post/
 func extractContentIDFromURL(url string, platform domain.Platform) string {
 	// Remove protocol prefix
 	cleaned := strings.TrimPrefix(url, "https://")
@@ -514,6 +558,13 @@ func extractContentIDFromURL(url string, platform domain.Platform) string {
 		if len(parts) >= 3 {
 			return parts[len(parts)-1] // message_id
 		}
+	case domain.PlatformThreads:
+		// URL: threads.com/@user/post/{shortcode}
+		for i := 0; i < len(parts)-1; i++ {
+			if parts[i] == "post" {
+				return parts[i+1]
+			}
+		}
 	}
 
 	return ""
@@ -535,6 +586,11 @@ func matchesContentID(nameWithoutExt, contentID string, platform domain.Platform
 		// Telegram filename format: {channel_id}_{message_id}_{media_id}
 		// The message_id should be the second part
 		if len(parts) >= 2 && parts[1] == contentID {
+			return true
+		}
+	case domain.PlatformThreads:
+		// Threads filename format: threads_{shortcode}_{index}
+		if len(parts) >= 3 && parts[0] == "threads" && parts[1] == contentID {
 			return true
 		}
 	}

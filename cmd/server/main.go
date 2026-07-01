@@ -185,7 +185,6 @@ func runServer() {
 		multiLog,
 	)
 
-
 	twitterDownloader := infrastructure.NewTwitterDownloader(
 		&config.Twitter,
 		config.Download.IncomingDir(),
@@ -219,9 +218,9 @@ func runServer() {
 		log.Info("Eagle auto-import enabled", zap.String("api_endpoint", config.Eagle.APIEndpoint))
 	}
 
-
 	// Initialize queue manager
 	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
+	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
 	fileManifest.SetEagleAPIEndpoint(config.Eagle.APIEndpoint)
 

@@ -61,17 +61,56 @@ func (m *mockRepo) FindByURL(url string, statuses []domain.DownloadStatus) (*dom
 }
 
 func (m *mockRepo) FindByStatus(status domain.DownloadStatus) ([]*domain.Download, error) {
-	return nil, nil
+	var downloads []*domain.Download
+	for _, d := range m.downloads {
+		if d.Status == status {
+			downloads = append(downloads, d)
+		}
+	}
+	return downloads, nil
 }
 func (m *mockRepo) FindPending() ([]*domain.Download, error) { return nil, nil }
 func (m *mockRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
-	return nil, nil
+	return m.downloads, nil
 }
-func (m *mockRepo) Count() (int64, error)                                     { return 0, nil }
-func (m *mockRepo) CountByStatus(status domain.DownloadStatus) (int64, error) { return 0, nil }
-func (m *mockRepo) CountActive() (int64, error)                               { return 0, nil }
-func (m *mockRepo) ResetOrphanedProcessing() (int64, error)                   { return 0, nil }
-func (m *mockRepo) GetStats() (*domain.DownloadStats, error)                  { return nil, nil }
+func (m *mockRepo) Count() (int64, error) { return int64(len(m.downloads)), nil }
+func (m *mockRepo) CountByStatus(status domain.DownloadStatus) (int64, error) {
+	var count int64
+	for _, d := range m.downloads {
+		if d.Status == status {
+			count++
+		}
+	}
+	return count, nil
+}
+func (m *mockRepo) CountActive() (int64, error) {
+	var count int64
+	for _, d := range m.downloads {
+		if d.Status == domain.StatusQueued || d.Status == domain.StatusProcessing {
+			count++
+		}
+	}
+	return count, nil
+}
+func (m *mockRepo) ResetOrphanedProcessing() (int64, error) { return 0, nil }
+func (m *mockRepo) GetStats() (*domain.DownloadStats, error) {
+	stats := &domain.DownloadStats{Total: int64(len(m.downloads))}
+	for _, d := range m.downloads {
+		switch d.Status {
+		case domain.StatusQueued:
+			stats.Queued++
+		case domain.StatusProcessing:
+			stats.Processing++
+		case domain.StatusCompleted:
+			stats.Completed++
+		case domain.StatusFailed:
+			stats.Failed++
+		case domain.StatusCancelled:
+			stats.Cancelled++
+		}
+	}
+	return stats, nil
+}
 
 func newTestQueueManager(repo domain.DownloadRepository) *QueueManager {
 	config := &domain.QueueConfig{
@@ -205,6 +244,12 @@ func TestExtractContentIDFromURL(t *testing.T) {
 		{"t.me with query params", "https://t.me/channel/789?single", domain.PlatformTelegram, "789"},
 		{"t.me too few segments", "https://t.me/", domain.PlatformTelegram, ""},
 		{"t.me http URL", "http://t.me/channel/999", domain.PlatformTelegram, "999"},
+
+		// Threads
+		{"threads.com post URL", "https://www.threads.com/@zuck/post/DPWi9M6kfdo", domain.PlatformThreads, "DPWi9M6kfdo"},
+		{"threads.com post with slug", "https://threads.com/@zuck/post/DPWi9M6kfdo/slug", domain.PlatformThreads, "DPWi9M6kfdo"},
+		{"threads.com post with query", "https://www.threads.com/@zuck/post/DPWi9M6kfdo?xmt=AQG", domain.PlatformThreads, "DPWi9M6kfdo"},
+		{"threads.com account URL", "https://www.threads.com/@zuck", domain.PlatformThreads, ""},
 	}
 
 	for _, tt := range tests {
@@ -237,6 +282,12 @@ func TestMatchesContentID(t *testing.T) {
 		{"telegram no match single part", "2685", "2685", domain.PlatformTelegram, false},
 		{"telegram content id in wrong position (first)", "2685_3464638440_6086895199301864978", "2685", domain.PlatformTelegram, false},
 		{"telegram content id in third position", "3464638440_1111_2685", "2685", domain.PlatformTelegram, false},
+
+		// Threads: threads_{shortcode}_{index}
+		{"threads match first media", "threads_DPWi9M6kfdo_01", "DPWi9M6kfdo", domain.PlatformThreads, true},
+		{"threads match later media", "threads_DPWi9M6kfdo_03", "DPWi9M6kfdo", domain.PlatformThreads, true},
+		{"threads no match wrong shortcode", "threads_DQEmdfkkSNE_01", "DPWi9M6kfdo", domain.PlatformThreads, false},
+		{"threads no match missing prefix", "DPWi9M6kfdo_01", "DPWi9M6kfdo", domain.PlatformThreads, false},
 	}
 
 	for _, tt := range tests {
@@ -262,6 +313,10 @@ func TestScanCompletedDirForURL(t *testing.T) {
 	telegramFile := filepath.Join(completedDir, "3464638440_2685_6086895199301864978.jpg")
 	require.NoError(t, os.WriteFile(telegramFile, []byte("fake"), 0644))
 
+	// Threads file: threads_DPWi9M6kfdo_01.jpg
+	threadsFile := filepath.Join(completedDir, "threads_DPWi9M6kfdo_01.jpg")
+	require.NoError(t, os.WriteFile(threadsFile, []byte("fake"), 0644))
+
 	// Metadata file (should be skipped)
 	metadataFile := filepath.Join(completedDir, "elonmusk_1234567890.info.json")
 	require.NoError(t, os.WriteFile(metadataFile, []byte("{}"), 0644))
@@ -281,6 +336,11 @@ func TestScanCompletedDirForURL(t *testing.T) {
 		assert.Equal(t, telegramFile, result)
 	})
 
+	t.Run("finds threads file by shortcode", func(t *testing.T) {
+		result := qm.scanCompletedDirForURL("https://www.threads.com/@zuck/post/DPWi9M6kfdo", domain.PlatformThreads)
+		assert.Equal(t, threadsFile, result)
+	})
+
 	t.Run("returns empty for non-matching twitter URL", func(t *testing.T) {
 		result := qm.scanCompletedDirForURL("https://x.com/user/status/9999999999", domain.PlatformX)
 		assert.Empty(t, result)
@@ -288,6 +348,11 @@ func TestScanCompletedDirForURL(t *testing.T) {
 
 	t.Run("returns empty for non-matching telegram URL", func(t *testing.T) {
 		result := qm.scanCompletedDirForURL("https://t.me/channel/9999", domain.PlatformTelegram)
+		assert.Empty(t, result)
+	})
+
+	t.Run("returns empty for non-matching threads URL", func(t *testing.T) {
+		result := qm.scanCompletedDirForURL("https://www.threads.com/@zuck/post/DQEmdfkkSNE", domain.PlatformThreads)
 		assert.Empty(t, result)
 	})
 

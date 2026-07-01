@@ -3,6 +3,7 @@ package domain
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -45,15 +46,18 @@ type RemoteConfig struct {
 
 // DownloadConfig contains download-related configuration
 type DownloadConfig struct {
-	BaseDir    string        `mapstructure:"base_dir"`
-	MaxRetries int           `mapstructure:"max_retries"`
-	RetryDelay time.Duration `mapstructure:"retry_delay"`
+	BaseDir     string        `mapstructure:"base_dir"`
+	LogsDirPath string        `mapstructure:"logs_dir"`
+	MaxRetries  int           `mapstructure:"max_retries"`
+	RetryDelay  time.Duration `mapstructure:"retry_delay"`
 	// Deprecated: ConcurrentLimit is no longer used for global concurrency control.
 	// Downloads now use per-platform semaphores (limit=1 per platform), allowing
 	// different platforms to download in parallel while serializing same-platform downloads.
 	// This field is kept for backward compatibility with existing config files.
 	ConcurrentLimit       int    `mapstructure:"concurrent_limit"`
 	AutoStartWorkers      bool   `mapstructure:"auto_start_workers"`
+	SkipOldMigration      bool   `mapstructure:"skip_old_structure_migration"`
+	SkipCompletedDirDedup bool   `mapstructure:"skip_completed_dir_dedup"`
 	BinDir                string `mapstructure:"bin_dir"`                 // Directory for managed binaries (default: ~/.config/x-extract-go/bin/)
 	AutoInstall           bool   `mapstructure:"auto_install"`            // Auto-download tools if not found (default: true)
 	PreferManagedBinaries bool   `mapstructure:"prefer_managed_binaries"` // Skip system PATH, always use managed binaries (default: false)
@@ -79,6 +83,9 @@ func (c *DownloadConfig) CookiesDir() string {
 
 // LogsDir returns the logs directory (base_dir/logs)
 func (c *DownloadConfig) LogsDir() string {
+	if c.LogsDirPath != "" {
+		return c.LogsDirPath
+	}
 	return filepath.Join(c.BaseDir, "logs")
 }
 
@@ -167,6 +174,9 @@ func IsDocker() bool {
 	// Check for .dockerenv file
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
 	}
 	// Check for Docker in cgroup
 	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {

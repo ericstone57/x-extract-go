@@ -64,6 +64,10 @@ download:
   # Automatically start download workers when server starts
   auto_start_workers: true
 
+  # Skip fallback scanning of completed/ when adding a URL.
+  # Useful when completed/ contains many files and DB-based de-dup is enough.
+  skip_completed_dir_dedup: false
+
   # Auto-install external tools (yt-dlp, tdl) if not found in PATH
   # Set to false to require manual installation
   auto_install: true
