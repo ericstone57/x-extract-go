@@ -67,6 +67,8 @@ type TelegramDownloader struct {
 	messageCacheRepo domain.TelegramMessageCacheRepository
 }
 
+const telegramChannelListTimeout = 20 * time.Second
+
 // NewTelegramDownloader creates a new Telegram downloader
 func NewTelegramDownloader(config *domain.TelegramConfig, incomingDir, completedDir, logsDir string, eventLogger *logger.MultiLogger) *TelegramDownloader {
 	return &TelegramDownloader{
@@ -110,7 +112,7 @@ func (d *TelegramDownloader) Download(ctx context.Context, download *domain.Down
 
 	// Update channel list if needed (for channel name lookups in metadata)
 	// This runs once every 7 days and won't block downloads if it fails
-	d.UpdateChannelListIfNeeded()
+	d.UpdateChannelListIfNeeded(ctx)
 
 	// Check if this is a re-download of a previously completed download
 	// If files were deleted by user, we should not re-download them
@@ -978,14 +980,20 @@ func parseTDLProgress(line string) float64 {
 
 // FetchChannelList executes `tdl chat ls` command and parses the output
 // to extract channel ID and name mappings
-func (d *TelegramDownloader) FetchChannelList() (map[string]*domain.TelegramChannel, error) {
+func (d *TelegramDownloader) FetchChannelList(ctx context.Context) (map[string]*domain.TelegramChannel, error) {
 	// Build tdl chat ls command
 	args := append(d.tdlBaseArgs(), "chat", "ls")
 
-	cmd := exec.Command(d.config.TDLBinary, args...)
-	output, err := cmd.Output()
+	cmdCtx, cancel := context.WithTimeout(ctx, telegramChannelListTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(cmdCtx, d.config.TDLBinary, args...)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute tdl chat ls: %w", err)
+		if cmdCtx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("tdl chat ls timed out after %s", telegramChannelListTimeout)
+		}
+		return nil, fmt.Errorf("failed to execute tdl chat ls: %w — %s", err, strings.TrimSpace(string(output)))
 	}
 
 	return parseTDLChatList(string(output))
@@ -1136,7 +1144,7 @@ func parseTDLChatLine(line string) *domain.TelegramChannel {
 
 // UpdateChannelListIfNeeded checks if the channel list needs updating and updates it if necessary
 // This should be called before processing Telegram downloads
-func (d *TelegramDownloader) UpdateChannelListIfNeeded() error {
+func (d *TelegramDownloader) UpdateChannelListIfNeeded(ctx context.Context) error {
 	if d.channelRepo == nil {
 		return nil // No repository configured, skip
 	}
@@ -1158,7 +1166,7 @@ func (d *TelegramDownloader) UpdateChannelListIfNeeded() error {
 			zap.String("reason", "channel list needs updating"))
 	}
 
-	channels, err := d.FetchChannelList()
+	channels, err := d.FetchChannelList(ctx)
 	if err != nil {
 		if d.eventLogger != nil {
 			d.eventLogger.LogAppError("failed to fetch channel list", zap.Error(err))
