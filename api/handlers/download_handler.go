@@ -57,6 +57,11 @@ func (h *DownloadHandler) AddDownload(c *gin.Context) {
 		mode = domain.ModeDefault
 	}
 
+	if platform == domain.PlatformThreads && domain.DetectThreadsURLType(req.URL) != domain.ThreadsURLTypePost {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Threads support currently expects a post URL"})
+		return
+	}
+
 	// Add to queue
 	download, err := h.queueMgr.AddDownload(req.URL, platform, mode, req.Filters)
 	if err != nil {

@@ -25,6 +25,7 @@ const (
 	PlatformX         Platform = "x"         // X/Twitter
 	PlatformTelegram  Platform = "telegram"  // Telegram
 	PlatformInstagram Platform = "instagram" // Instagram (posts and account timelines)
+	PlatformThreads   Platform = "threads"   // Threads post pages
 	PlatformGallery   Platform = "gallery"   // Gallery-dl (catch-all for 100+ sites)
 )
 
@@ -145,6 +146,7 @@ var platformRegistry = map[Platform]platformDef{
 	PlatformX:         {URLPrefixes: []string{"https://x.com", "https://twitter.com"}},
 	PlatformTelegram:  {URLPrefixes: []string{"https://t.me"}},
 	PlatformInstagram: {URLPrefixes: []string{"https://www.instagram.com", "https://instagram.com"}},
+	PlatformThreads:   {URLPrefixes: []string{"https://www.threads.com", "https://threads.com", "https://www.threads.net", "https://threads.net"}},
 	PlatformGallery:   {}, // fallback — matches any http/https URL not claimed above
 }
 
@@ -215,6 +217,14 @@ const (
 	InstagramURLTypeAccount InstagramURLType = "account" // User profile / account timeline
 )
 
+// ThreadsURLType represents the type of Threads URL.
+type ThreadsURLType string
+
+const (
+	ThreadsURLTypePost    ThreadsURLType = "post"    // Single Threads post (/@user/post/{shortcode})
+	ThreadsURLTypeAccount ThreadsURLType = "account" // User profile / account page
+)
+
 // DetectInstagramURLType returns InstagramURLTypePost for individual content URLs
 // (/p/, /reel/, /reels/, /tv/) and InstagramURLTypeAccount for profile/account URLs.
 // Returns "" for non-Instagram URLs.
@@ -233,6 +243,26 @@ func DetectInstagramURLType(url string) InstagramURLType {
 		}
 	}
 	return InstagramURLTypeAccount
+}
+
+// DetectThreadsURLType returns ThreadsURLTypePost for individual post URLs
+// (/@user/post/{shortcode}) and ThreadsURLTypeAccount for profile/account URLs.
+// Returns "" for non-Threads URLs.
+func DetectThreadsURLType(url string) ThreadsURLType {
+	if !strings.HasPrefix(url, "https://www.threads.com/") &&
+		!strings.HasPrefix(url, "https://threads.com/") &&
+		!strings.HasPrefix(url, "https://www.threads.net/") &&
+		!strings.HasPrefix(url, "https://threads.net/") {
+		return ""
+	}
+	path := url
+	if idx := strings.IndexByte(path, '?'); idx >= 0 {
+		path = path[:idx]
+	}
+	if strings.Contains(path, "/post/") {
+		return ThreadsURLTypePost
+	}
+	return ThreadsURLTypeAccount
 }
 
 // DetectXURLType returns XURLTypeSingle for tweet URLs, XURLTypeTimeline for

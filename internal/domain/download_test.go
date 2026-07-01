@@ -102,6 +102,8 @@ func TestDetectPlatform(t *testing.T) {
 		{"https://t.me/channel/123", PlatformTelegram},
 		{"https://instagram.com/p/abc123", PlatformInstagram},
 		{"https://www.instagram.com/username", PlatformInstagram},
+		{"https://www.threads.com/@zuck/post/DPWi9M6kfdo", PlatformThreads},
+		{"https://threads.com/@zuck", PlatformThreads},
 		{"https://pixiv.net/artworks/123456", PlatformGallery},
 		{"https://reddit.com/r/pics/comments/abc", PlatformGallery},
 		{"http://example.com/image.jpg", PlatformGallery},
@@ -121,6 +123,7 @@ func TestValidatePlatform(t *testing.T) {
 	assert.True(t, ValidatePlatform(PlatformX))
 	assert.True(t, ValidatePlatform(PlatformTelegram))
 	assert.True(t, ValidatePlatform(PlatformInstagram))
+	assert.True(t, ValidatePlatform(PlatformThreads))
 	assert.True(t, ValidatePlatform(PlatformGallery))
 	assert.False(t, ValidatePlatform("invalid"))
 }
@@ -184,6 +187,32 @@ func TestDetectInstagramURLType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.url, func(t *testing.T) {
 			result := DetectInstagramURLType(tt.url)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestDetectThreadsURLType(t *testing.T) {
+	tests := []struct {
+		url      string
+		expected ThreadsURLType
+	}{
+		// Single posts
+		{"https://www.threads.com/@zuck/post/DPWi9M6kfdo", ThreadsURLTypePost},
+		{"https://threads.com/@zuck/post/DPWi9M6kfdo", ThreadsURLTypePost},
+		{"https://www.threads.net/@zuck/post/C-srcchPpp7", ThreadsURLTypePost},
+		{"https://www.threads.com/@zuck/post/DPWi9M6kfdo/slug-text", ThreadsURLTypePost},
+		{"https://www.threads.com/@zuck/post/DPWi9M6kfdo?xmt=AQG", ThreadsURLTypePost},
+		// Account pages
+		{"https://www.threads.com/@zuck", ThreadsURLTypeAccount},
+		{"https://threads.com/@zuck/replies", ThreadsURLTypeAccount},
+		// Non-Threads URLs
+		{"https://instagram.com/p/abc123", ""},
+		{"https://x.com/user/status/123", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			result := DetectThreadsURLType(tt.url)
 			assert.Equal(t, tt.expected, result)
 		})
 	}

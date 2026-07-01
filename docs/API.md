@@ -118,8 +118,10 @@ Add a new download to the queue.
 
 **Parameters:**
 - `url` (required): The URL to download
-- `platform` (optional): Platform type (`x` or `telegram`). Auto-detected if not provided.
+- `platform` (optional): Platform type (`x`, `telegram`, `instagram`, `threads`, or `gallery`). Auto-detected if not provided.
 - `mode` (optional): Download mode (`default`, `single`, `group`). Default: `default`
+
+Note: `threads` currently supports individual post URLs like `https://www.threads.com/@user/post/SHORTCODE`.
 
 **Response:** `201 Created`
 ```json
@@ -142,7 +144,7 @@ List all downloads with optional filtering.
 
 **Query Parameters:**
 - `status` (optional): Filter by status (`queued`, `processing`, `completed`, `failed`, `cancelled`)
-- `platform` (optional): Filter by platform (`x`, `telegram`)
+- `platform` (optional): Filter by platform (`x`, `telegram`, `instagram`, `threads`, `gallery`)
 
 **Response:** `200 OK`
 ```json

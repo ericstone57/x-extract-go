@@ -177,6 +177,14 @@ func runServer() {
 		logsDir,
 		multiLog,
 	)
+	threadsDownloader := infrastructure.NewThreadsDownloader(
+		config.Download.IncomingDir(),
+		config.Download.CompletedDir(),
+		config.Download.CookiesDir(),
+		logsDir,
+		multiLog,
+	)
+
 
 	twitterDownloader := infrastructure.NewTwitterDownloader(
 		&config.Twitter,
@@ -193,6 +201,7 @@ func runServer() {
 		domain.PlatformX:         twitterDownloader,
 		domain.PlatformTelegram:  telegramDownloader,
 		domain.PlatformInstagram: galleryDownloader, // Instagram uses gallery-dl for both posts and accounts
+		domain.PlatformThreads:   threadsDownloader,
 		domain.PlatformGallery:   galleryDownloader,
 	}
 
@@ -296,6 +305,7 @@ func createDirectories(config *domain.Config) error {
 		config.Download.LogsDir(),
 		config.Download.ConfigDir(),
 		filepath.Join(config.Download.CookiesDir(), "x.com"),
+		filepath.Join(config.Download.CookiesDir(), "threads.com"),
 		config.Telegram.StoragePath, // cookies/telegram (storage_path is a directory; profile is a file inside it)
 	}
 

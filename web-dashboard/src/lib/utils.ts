@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import type { DownloadMetadata, InstagramURLType } from "./types";
+import type { DownloadMetadata, InstagramURLType, ThreadsURLType } from "./types";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -105,3 +105,18 @@ export function detectInstagramURLType(url: string): InstagramURLType | null {
   return "account";
 }
 
+// Detect whether a Threads URL is a single post or an account page.
+// Returns "post" for /@user/post/{shortcode} URLs and "account" for profile URLs.
+// Returns null for non-Threads URLs.
+// Mirror of domain.DetectThreadsURLType in Go (internal/domain/download.go) — keep in sync.
+export function detectThreadsURLType(url: string): ThreadsURLType | null {
+  if (
+    !url.startsWith("https://www.threads.com/") &&
+    !url.startsWith("https://threads.com/") &&
+    !url.startsWith("https://www.threads.net/") &&
+    !url.startsWith("https://threads.net/")
+  ) return null;
+  const path = url.split("?")[0];
+  if (path.includes("/post/")) return "post";
+  return "account";
+}

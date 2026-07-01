@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/ui/toast";
-import { detectXURLType, detectInstagramURLType } from "@/lib/utils";
+import { detectXURLType, detectInstagramURLType, detectThreadsURLType } from "@/lib/utils";
 import type { Platform, DownloadMode } from "@/lib/types";
 import { Loader2, ChevronDown, ChevronUp } from "lucide-react";
 
@@ -31,6 +31,8 @@ type URLInfo =
   | { kind: "telegram" }
   | { kind: "instagram-post" }
   | { kind: "instagram-account" }
+  | { kind: "threads-post" }
+  | { kind: "threads-account" }
   | { kind: "gallery" }
   | { kind: "unknown" };
 
@@ -44,6 +46,9 @@ function analyzeURL(url: string): URLInfo {
   const igType = detectInstagramURLType(url);
   if (igType === "post") return { kind: "instagram-post" };
   if (igType === "account") return { kind: "instagram-account" };
+  const threadsType = detectThreadsURLType(url);
+  if (threadsType === "post") return { kind: "threads-post" };
+  if (threadsType === "account") return { kind: "threads-account" };
   return { kind: "gallery" };
 }
 
@@ -82,6 +87,18 @@ function URLInfoBadge({ info }: { info: URLInfo }) {
       label: "Instagram account",
       tool: "gallery-dl",
       color: "bg-fuchsia-50 border-fuchsia-200 text-fuchsia-800 dark:bg-fuchsia-950 dark:border-fuchsia-800 dark:text-fuchsia-300",
+    },
+    "threads-post": {
+      emoji: "#",
+      label: "Threads post",
+      tool: "native",
+      color: "bg-zinc-50 border-zinc-200 text-zinc-800 dark:bg-zinc-950 dark:border-zinc-800 dark:text-zinc-300",
+    },
+    "threads-account": {
+      emoji: "@",
+      label: "Threads account",
+      tool: "post URLs only",
+      color: "bg-neutral-50 border-neutral-200 text-neutral-800 dark:bg-neutral-950 dark:border-neutral-800 dark:text-neutral-300",
     },
     gallery: {
       emoji: "🖼️",
@@ -208,6 +225,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
       case "telegram":          return "telegram";
       case "instagram-post":    return "instagram";
       case "instagram-account": return "instagram";
+      case "threads-post":      return "threads";
       case "gallery":           return "gallery";
       default:                  return null;
     }
@@ -235,6 +253,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
     if (!trimmedUrl) { setError("URL is required"); return; }
 
     const platform = resolvePlatform();
+    if (info.kind === "threads-account") { setError("Threads support currently expects a post URL."); return; }
     if (!platform) { setError("Enter a valid http/https URL."); return; }
 
     setLoading(true);
@@ -262,7 +281,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
         <DialogHeader>
           <DialogTitle>Add Download</DialogTitle>
           <DialogDescription>
-            Paste a tweet, account, Instagram, Telegram, or any supported URL.
+            Paste a tweet, account, Instagram, Threads, Telegram, or any supported URL.
           </DialogDescription>
         </DialogHeader>
 
@@ -272,7 +291,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
             <label htmlFor="url" className="text-sm font-medium">URL</label>
             <Input
               id="url"
-              placeholder="https://x.com/…  https://instagram.com/…  https://t.me/…"
+              placeholder="https://x.com/…  https://threads.com/…  https://instagram.com/…"
               value={url}
               onChange={(e) => { setUrl(e.target.value); setError(""); }}
               disabled={loading}
@@ -334,7 +353,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
             <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} disabled={loading}>
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || info.kind === "unknown"}>
+            <Button type="submit" disabled={loading || info.kind === "unknown" || info.kind === "threads-account"}>
               {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Add Download
             </Button>

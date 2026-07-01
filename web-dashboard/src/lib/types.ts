@@ -13,7 +13,7 @@ export interface DownloadProgress {
 export type DownloadStatus = "queued" | "processing" | "completed" | "failed" | "cancelled";
 
 // Platform types
-export type Platform = "x" | "telegram" | "instagram" | "gallery";
+export type Platform = "x" | "telegram" | "instagram" | "threads" | "gallery";
 
 // Download mode types
 export type DownloadMode = "default" | "single" | "group";
@@ -101,6 +101,9 @@ export interface CreateDownloadRequest {
 // Instagram URL type
 export type InstagramURLType = "post" | "account";
 
+// Threads URL type
+export type ThreadsURLType = "post" | "account";
+
 // X/Twitter URL type
 export type XURLType = "single" | "timeline";
 
@@ -146,5 +149,6 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   x: "X/Twitter",
   telegram: "Telegram",
   instagram: "Instagram",
+  threads: "Threads",
   gallery: "Gallery",
 };

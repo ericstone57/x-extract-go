@@ -91,6 +91,7 @@ var addCmd = &cobra.Command{
 
 		xURLType := domain.DetectXURLType(url)
 		igURLType := domain.DetectInstagramURLType(url)
+		threadsURLType := domain.DetectThreadsURLType(url)
 
 		// Reject --timeline on single tweet URLs (yt-dlp is always used for single tweets)
 		if timelineFlag && xURLType == domain.XURLTypeSingle {
@@ -106,6 +107,8 @@ var addCmd = &cobra.Command{
 				platform = string(domain.PlatformGallery)
 			case igURLType != "":
 				platform = string(domain.PlatformInstagram)
+			case threadsURLType != "":
+				platform = string(domain.PlatformThreads)
 			default:
 				platform = string(domain.DetectPlatform(url))
 			}
@@ -1723,7 +1726,7 @@ func init() {
 	toolsCmd.AddCommand(toolsUpdateCmd)
 
 	addCmd.Flags().StringP("mode", "m", "", "Download mode (single, group, default)")
-	addCmd.Flags().StringP("platform", "p", "", "Platform (x, telegram, gallery)")
+	addCmd.Flags().StringP("platform", "p", "", "Platform (x, telegram, instagram, threads, gallery)")
 	addCmd.Flags().BoolVar(&timelineFlag, "timeline", false, "Use gallery-dl for account/media timeline URLs (auto-detected if omitted)")
 	addCmd.Flags().StringArrayVar(&filterFlags, "filter", nil, "gallery-dl option in key=value form, e.g. --filter retweets=false (can repeat)")
 	listCmd.Flags().StringP("status", "s", "", "Filter by status")
