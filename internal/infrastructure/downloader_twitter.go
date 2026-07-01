@@ -201,10 +201,10 @@ func (d *TwitterDownloader) findDownloadedFiles(url string) ([]string, error) {
 		filename := filepath.Base(path)
 		// Only include media files, NOT .info.json files (we'll handle those separately)
 		if !info.IsDir() && IsMediaFile(path) {
-			prefix := username + "_"
+			prefix := strings.ToLower(username + "_")
 			// Only include files that match this username
 			// Filename format: {username}_{video_id}.{ext}
-			if strings.HasPrefix(filename, prefix) {
+			if strings.HasPrefix(strings.ToLower(filename), prefix) {
 				files = append(files, path)
 			}
 		}

@@ -323,3 +323,22 @@ func TestFindDownloadedFiles_UsernameExtraction(t *testing.T) {
 		})
 	}
 }
+
+func TestFindDownloadedFilesMatchesUsernameCaseInsensitive(t *testing.T) {
+	tmpDir := t.TempDir()
+	incomingDir := filepath.Join(tmpDir, "incoming")
+	completedDir := filepath.Join(tmpDir, "completed")
+	logsDir := filepath.Join(tmpDir, "logs")
+	require.NoError(t, os.MkdirAll(incomingDir, 0755))
+
+	mediaPath := filepath.Join(incomingDir, "Chase_Me2theGym_2071762613856620545.mp4")
+	require.NoError(t, os.WriteFile(mediaPath, []byte("video"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(incomingDir, "Chase_Me2theGym_2071762613856620545.info.json"), []byte("{}"), 0644))
+
+	downloader := NewTwitterDownloader(&domain.TwitterConfig{}, incomingDir, completedDir, logsDir, nil)
+
+	files, err := downloader.findDownloadedFiles("https://x.com/chase_me2thegym/status/2071762698824741032?s=52")
+
+	require.NoError(t, err)
+	require.Equal(t, []string{mediaPath}, files)
+}
