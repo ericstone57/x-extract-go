@@ -173,6 +173,24 @@ gallerydl:
   # Extra parameters for gallery-dl command
   # extra_params: ""
 
+# Eagle App import settings
+eagle:
+  # Eagle local API endpoint
+  api_endpoint: "http://localhost:41595"
+
+  # Automatically import each completed download when Eagle is reachable
+  auto_import: false
+
+  # Optional target folder ID in Eagle
+  folder_id: ""
+
+  # Retries for Eagle API import calls
+  max_retries: 3
+
+  # Move imported files and sidecars to completed/imported/
+  move_on_success: true
+  imported_subdir: imported
+
 # Notification settings
 notification:
   # Enable desktop notifications

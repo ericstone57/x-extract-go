@@ -150,6 +150,7 @@ type EagleConfig struct {
 	FolderID       string `mapstructure:"folder_id"`       // Target folder ID in Eagle (optional)
 	BatchSize      int    `mapstructure:"batch_size"`      // Items per batch for addFromPaths (default: 50)
 	MaxRetries     int    `mapstructure:"max_retries"`     // Max retries per batch on failure (default: 3)
+	AutoImport     bool   `mapstructure:"auto_import"`     // Import each completed download into Eagle when Eagle is available
 	MoveOnSuccess  bool   `mapstructure:"move_on_success"` // Move files to imported/ after successful import (default: true)
 	ImportedSubdir string `mapstructure:"imported_subdir"` // Subdirectory name for imported files (default: "imported")
 }
@@ -295,6 +296,7 @@ func DefaultConfig() *Config {
 			FolderID:       "",
 			BatchSize:      50,
 			MaxRetries:     3,
+			AutoImport:     false,
 			MoveOnSuccess:  true,
 			ImportedSubdir: "imported",
 		},

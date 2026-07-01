@@ -30,11 +30,14 @@ func NewFileHandler(
 	remoteConfig *domain.RemoteConfig,
 	completedDir string,
 	incomingDir string,
+	eagleAPIEndpoint string,
 	logger *zap.Logger,
 ) *FileHandler {
+	fileManifest := app.NewFileManifestService(completedDir, incomingDir)
+	fileManifest.SetEagleAPIEndpoint(eagleAPIEndpoint)
 	return &FileHandler{
 		queueMgr:     queueMgr,
-		fileManifest: app.NewFileManifestService(completedDir, incomingDir),
+		fileManifest: fileManifest,
 		remoteConfig: remoteConfig,
 		logger:       logger,
 	}

@@ -60,6 +60,12 @@ func LoadConfig() (*domain.Config, error) {
 	v.SetDefault("remote.telegram_allowed_chat_ids", []int64{})
 	v.SetDefault("remote.telegram_poll_timeout", "25s")
 	v.SetDefault("remote.send_max_file_size", 50*1024*1024)
+	v.SetDefault("eagle.api_endpoint", "http://localhost:41595")
+	v.SetDefault("eagle.batch_size", 50)
+	v.SetDefault("eagle.max_retries", 3)
+	v.SetDefault("eagle.auto_import", false)
+	v.SetDefault("eagle.move_on_success", true)
+	v.SetDefault("eagle.imported_subdir", "imported")
 
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
@@ -102,6 +108,12 @@ func LoadConfig() (*domain.Config, error) {
 		userViper.SetDefault("remote.telegram_allowed_chat_ids", []int64{})
 		userViper.SetDefault("remote.telegram_poll_timeout", "25s")
 		userViper.SetDefault("remote.send_max_file_size", 50*1024*1024)
+		userViper.SetDefault("eagle.api_endpoint", "http://localhost:41595")
+		userViper.SetDefault("eagle.batch_size", 50)
+		userViper.SetDefault("eagle.max_retries", 3)
+		userViper.SetDefault("eagle.auto_import", false)
+		userViper.SetDefault("eagle.move_on_success", true)
+		userViper.SetDefault("eagle.imported_subdir", "imported")
 		if err := userViper.ReadInConfig(); err == nil {
 			// Merge user config on top of system config
 			if err := userViper.Unmarshal(config); err == nil {
@@ -284,6 +296,24 @@ gallerydl:
   # Set to 0 to let gallery-dl wait indefinitely.
   max_rate_limit_waits: 1
 
+# Eagle App import settings
+eagle:
+  # Eagle local API endpoint
+  api_endpoint: "http://localhost:41595"
+
+  # Automatically import each completed download when Eagle is reachable
+  auto_import: false
+
+  # Optional target folder ID in Eagle
+  folder_id: ""
+
+  # Retries for Eagle API import calls
+  max_retries: 3
+
+  # Move imported files and sidecars to completed/imported/
+  move_on_success: true
+  imported_subdir: imported
+
 # Notification settings
 notification:
   # Enable desktop notifications
@@ -447,6 +477,18 @@ func validateConfig(config *domain.Config) error {
 	}
 	if config.Remote.SendMaxFileSize <= 0 {
 		config.Remote.SendMaxFileSize = 50 * 1024 * 1024
+	}
+	if config.Eagle.APIEndpoint == "" {
+		config.Eagle.APIEndpoint = "http://localhost:41595"
+	}
+	if config.Eagle.BatchSize <= 0 {
+		config.Eagle.BatchSize = 50
+	}
+	if config.Eagle.MaxRetries <= 0 {
+		config.Eagle.MaxRetries = 3
+	}
+	if config.Eagle.ImportedSubdir == "" {
+		config.Eagle.ImportedSubdir = "imported"
 	}
 
 	return nil

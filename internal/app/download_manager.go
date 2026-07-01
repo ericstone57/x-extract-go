@@ -19,6 +19,7 @@ type DownloadManager struct {
 	notifier           *infrastructure.NotificationService
 	config             *domain.DownloadConfig
 	logger             *zap.Logger
+	eagleImporter      *EagleImporter
 	platformSemaphores map[domain.Platform]chan struct{} // Per-platform semaphores (limit=1 each)
 	activeCancels      sync.Map                          // downloadID -> context.CancelFunc for running downloads
 	mu                 sync.RWMutex
@@ -48,6 +49,11 @@ func NewDownloadManager(
 		logger:             logger,
 		platformSemaphores: platformSemaphores,
 	}
+}
+
+// SetEagleImporter enables best-effort Eagle import after downloads complete.
+func (dm *DownloadManager) SetEagleImporter(importer *EagleImporter) {
+	dm.eagleImporter = importer
 }
 
 // isDownloadAborted re-fetches a download and returns true if it was cancelled or
@@ -174,6 +180,7 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 				zap.String("file", download.FilePath))
 
 			dm.notifier.NotifyDownloadCompleted(download.URL, download.Platform)
+			dm.tryEagleImport(download)
 			return nil
 		}
 
@@ -209,6 +216,25 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 		dm.notifier.NotifyDownloadFailed(download.URL, download.Platform, lastErr)
 	}
 	return lastErr
+}
+
+func (dm *DownloadManager) tryEagleImport(download *domain.Download) {
+	if dm.eagleImporter == nil {
+		return
+	}
+
+	importDownload := *download
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if err := dm.eagleImporter.ImportDownload(ctx, &importDownload); err != nil {
+			if dm.logger != nil {
+				dm.logger.Warn("Eagle auto-import skipped or failed",
+					zap.String("id", importDownload.ID),
+					zap.Error(err))
+			}
+		}
+	}()
 }
 
 // CancelDownload cancels a download

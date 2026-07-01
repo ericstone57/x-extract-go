@@ -198,10 +198,23 @@ func runServer() {
 
 	// Initialize download manager
 	downloadMgr := app.NewDownloadManager(repo, downloaders, notifier, &config.Download, log)
+	if config.Eagle.AutoImport {
+		eagleImporter := app.NewEagleImporter(
+			&config.Eagle,
+			config.Download.CompletedDir(),
+			config.Download.IncomingDir(),
+			config.Download.LogsDir(),
+			log,
+		)
+		downloadMgr.SetEagleImporter(eagleImporter)
+		log.Info("Eagle auto-import enabled", zap.String("api_endpoint", config.Eagle.APIEndpoint))
+	}
+
 
 	// Initialize queue manager
 	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
+	fileManifest.SetEagleAPIEndpoint(config.Eagle.APIEndpoint)
 
 	// Start queue manager
 	ctx, cancel := context.WithCancel(context.Background())

@@ -57,6 +57,7 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 		&domain.RemoteConfig{MaxPreviewSize: 1024},
 		completedDir,
 		incomingDir,
+		"",
 		zap.NewNop(),
 	)
 

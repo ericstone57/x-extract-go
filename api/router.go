@@ -81,6 +81,7 @@ func SetupRouterWithConfig(
 			&config.Remote,
 			config.Download.CompletedDir(),
 			config.Download.IncomingDir(),
+			config.Eagle.APIEndpoint,
 			logAdapter.GetSingleLogger(),
 		)
 		logHandler := handlers.NewLogHandler(logsDir)
