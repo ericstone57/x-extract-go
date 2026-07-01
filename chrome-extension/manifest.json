@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "X-Extract Downloader",
-  "version": "1.1.0",
-  "description": "One-click download button on every X.com and Instagram post — sends to your local x-extract-go server.",
+  "version": "1.2.27",
+  "description": "One-click download button on X.com, Instagram, and Threads posts — sends to your local x-extract-go server.",
   "background": {
     "service_worker": "background.js"
   },
@@ -11,6 +11,10 @@
     "https://x.com/*",
     "https://twitter.com/*",
     "https://www.instagram.com/*",
+    "https://www.threads.com/*",
+    "https://threads.com/*",
+    "https://www.threads.net/*",
+    "https://threads.net/*",
     "http://localhost:9091/*",
     "http://localhost:41595/*"
   ],
@@ -23,6 +27,16 @@
     {
       "matches": ["https://www.instagram.com/*"],
       "js": ["instagram.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.threads.com/*",
+        "https://threads.com/*",
+        "https://www.threads.net/*",
+        "https://threads.net/*"
+      ],
+      "js": ["threads.js"],
       "run_at": "document_idle"
     }
   ],

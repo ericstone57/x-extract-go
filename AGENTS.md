@@ -140,6 +140,10 @@ const (
 - Embedded via `embed.go` in Go binary
 - API calls to `/api/v1/*` endpoints
 
+### Browser Extension and Tampermonkey
+- When modifying any Tampermonkey userscript under `tampermonkey/*.js`, always bump the script's `// @version` metadata in the same change.
+- When modifying Chrome extension code under `chrome-extension/`, bump `chrome-extension/manifest.json` version in the same change.
+
 ---
 
 ## Project Structure

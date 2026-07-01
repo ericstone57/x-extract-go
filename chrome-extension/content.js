@@ -1,18 +1,22 @@
 /**
  * X-Extract Downloader — content script for x.com / twitter.com
  *
- * Injects a download button into every tweet's action bar.
+ * Injects a download button into tweet action bars and media popups.
  * - Image-only posts → Eagle local API (http://localhost:41595)
  * - Video / mixed posts → x-extract-cli API (http://localhost:9091)
  */
 
 const API_URL = 'http://localhost:9091/api/v1/downloads';
+const EAGLE_NAME_MAX_BYTES = 180;
 
 // ─── SVG icons ────────────────────────────────────────────────────────────────
 
 const ICON_DOWNLOAD = `
-  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-    <path d="M12 16l-5-5h3V4h4v7h3l-5 5zm-7 2h14v2H5v-2z"/>
+  <svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none"
+       stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 4v10"/>
+    <path d="m7.5 9.5 4.5 4.5 4.5-4.5"/>
+    <path d="M5 17.5v1.75c0 .41.34.75.75.75h12.5c.41 0 .75-.34.75-.75V17.5"/>
   </svg>`;
 
 const ICON_SPINNER = `
@@ -32,6 +36,41 @@ const ICON_ERR = `
     <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1
              15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
   </svg>`;
+
+function getUtf8ByteLength(value) {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(value).length;
+  }
+  return encodeURIComponent(value).replace(/%[0-9A-F]{2}/gi, 'x').length;
+}
+
+function truncateUtf8(value, maxBytes) {
+  if (getUtf8ByteLength(value) <= maxBytes) return value;
+
+  const suffix = '...';
+  const suffixBytes = getUtf8ByteLength(suffix);
+  let result = '';
+  let bytes = 0;
+
+  for (const char of value) {
+    const charBytes = getUtf8ByteLength(char);
+    if (bytes + charBytes + suffixBytes > maxBytes) break;
+    result += char;
+    bytes += charBytes;
+  }
+
+  return result.trimEnd() + suffix;
+}
+
+function toSafeEagleName(value, fallback) {
+  const cleaned = (value || fallback || 'Untitled')
+    .replace(/[\\/:*?"<>|\x00-\x1F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '');
+
+  return truncateUtf8(cleaned || fallback || 'Untitled', EAGLE_NAME_MAX_BYTES);
+}
 
 // ─── Styles (injected once) ────────────────────────────────────────────────────
 
@@ -90,35 +129,85 @@ function injectStyles() {
     .xe-spin {
       animation: xe-spin-anim .7s linear infinite;
     }
+    .xe-action-wrapper {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
   `;
   document.head.appendChild(style);
 }
 
 // ─── URL extraction ────────────────────────────────────────────────────────────
 
-/**
- * Given a tweet <article>, return the canonical status URL
- * (https://x.com/username/status/TWEET_ID) or null.
- */
+function normalizeTweetUrl(href) {
+  if (!href) return null;
+
+  try {
+    const url = new URL(href, window.location.origin);
+    const match = url.pathname.match(/^\/([^/?#]+)\/status\/(\d+)/);
+    return match ? `https://x.com/${match[1]}/status/${match[2]}` : null;
+  } catch {
+    const match = href.match(/\/([^/?#]+)\/status\/(\d+)/);
+    return match ? `https://x.com/${match[1]}/status/${match[2]}` : null;
+  }
+}
+
+function getTweetId(tweetUrl) {
+  const match = (tweetUrl || '').match(/\/status\/(\d+)/);
+  return match ? match[1] : null;
+}
+
+/** Given a tweet <article>, return the canonical status URL or null. */
 function getTweetUrl(article) {
   // The timestamp <time> element is wrapped in a permalink <a>
   const timeEl = article.querySelector('time');
-  if (!timeEl) return null;
-  const link = timeEl.closest('a');
-  if (!link) return null;
-  const href = link.getAttribute('href'); // e.g. "/username/status/12345"
-  if (!href || !href.includes('/status/')) return null;
-  return 'https://x.com' + href.split('?')[0]; // strip query params
+  const timeLink = timeEl ? timeEl.closest('a') : null;
+  const timeUrl = normalizeTweetUrl(timeLink && timeLink.getAttribute('href'));
+  if (timeUrl) return timeUrl;
+
+  const statusLink = article.querySelector('a[href*="/status/"]');
+  return normalizeTweetUrl(statusLink && statusLink.getAttribute('href'));
+}
+
+function getTweetUrlFromLocation() {
+  return normalizeTweetUrl(window.location.href);
+}
+
+function findArticleForTweetUrl(tweetUrl) {
+  const tweetId = getTweetId(tweetUrl);
+  if (!tweetId) return null;
+
+  const articles = document.querySelectorAll('article[data-testid="tweet"], article');
+  return Array.from(articles).find(article =>
+    article.querySelector(`a[href*="/status/${tweetId}"]`)
+  ) || null;
 }
 
 // ─── Image-only detection ─────────────────────────────────────────────────────
+
+function getTweetImages(article) {
+  const images = article.querySelectorAll(
+    '[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]'
+  );
+  const seen = new Set();
+
+  return Array.from(images).filter(img => {
+    const url = getOriginalImageUrl(img);
+    if (!url || seen.has(url)) return false;
+    seen.add(url);
+    return true;
+  });
+}
 
 /** Returns true when the tweet contains images and no video/GIF. */
 function isImageOnlyTweet(article) {
   const hasVideo = article.querySelector(
     '[data-testid="videoPlayer"], [data-testid="videoComponent"], video'
   );
-  const hasPhoto = article.querySelector('[data-testid="tweetPhoto"]');
+  const hasPhoto = article.querySelector(
+    '[data-testid="tweetPhoto"], img[src*="pbs.twimg.com/media/"]'
+  );
   return !hasVideo && !!hasPhoto;
 }
 
@@ -199,7 +288,7 @@ function getOriginalImageUrl(img) {
  * enriched with author, text, hashtags, date, and metrics.
  */
 function buildEagleItems(article, tweetUrl) {
-  const imgs = article.querySelectorAll('[data-testid="tweetPhoto"] img');
+  const imgs = getTweetImages(article);
   if (imgs.length === 0) return [];
 
   const { displayName, handle } = getAuthorInfo(article);
@@ -213,7 +302,7 @@ function buildEagleItems(article, tweetUrl) {
   if (displayName) nameParts.push(displayName);
   if (handle)      nameParts.push(handle);
   if (snippet)     nameParts.push('- ' + snippet);
-  const name = nameParts.join(' ') || tweetUrl;
+  const name = toSafeEagleName(nameParts.join(' '), tweetUrl);
 
   // tags: handle (without @) + hashtags + platform
   const tags = ['x.com'];
@@ -350,29 +439,86 @@ function createButton(tweetUrl, article) {
  * Injects the download button into a tweet article's action bar.
  * Safe to call multiple times — skips articles that already have a button.
  */
-function injectButton(article) {
-  if (article.querySelector('.xe-btn')) return; // already injected
-
-  const url = getTweetUrl(article);
-  if (!url) return;
-
+function findActionGroup(scope) {
   // X.com renders action buttons inside a <div role="group">
   // There are typically two: the main actions row and an accessibility group.
   // We want the one that contains the reply/retweet/like buttons.
-  const groups = article.querySelectorAll('[role="group"]');
-  const actionGroup = Array.from(groups).find(g =>
+  const groups = scope.querySelectorAll('[role="group"]');
+  return Array.from(groups).find(g =>
     g.querySelector('[data-testid="reply"], [data-testid="retweet"], [data-testid="like"]')
   );
-  if (!actionGroup) return;
+}
+
+function appendButtonToActionGroup(actionGroup, url, article) {
+  const hasButtonForUrl = Array
+    .from(actionGroup.querySelectorAll('.xe-btn'))
+    .some(btn => btn.dataset.xeUrl === url);
+  if (hasButtonForUrl) return false;
 
   const wrapper = document.createElement('div');
-  wrapper.style.cssText = 'display:inline-flex;align-items:center;';
+  wrapper.className = 'xe-action-wrapper';
   wrapper.appendChild(createButton(url, article));
   actionGroup.appendChild(wrapper);
+  return true;
+}
+
+function injectButton(article) {
+  const url = getTweetUrl(article);
+  if (!url) return;
+
+  const actionGroup = findActionGroup(article);
+  if (!actionGroup) return;
+
+  appendButtonToActionGroup(actionGroup, url, article);
+}
+
+function getPopupArticle(layer, tweetUrl) {
+  const article = layer.querySelector('article[data-testid="tweet"], article');
+  if (article) return article;
+
+  const matchingArticle = findArticleForTweetUrl(tweetUrl);
+  if (matchingArticle) return matchingArticle;
+
+  const hasTweetContext = layer.querySelector(
+    'div[data-testid="User-Name"], div[data-testid="tweetText"]'
+  );
+  return hasTweetContext ? layer : null;
+}
+
+function isVisiblePopupLayer(layer) {
+  const rect = layer.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function injectPopupButton(layer) {
+  if (!isVisiblePopupLayer(layer)) return;
+  if (!layer.querySelector('img[src*="pbs.twimg.com/media/"], video')) return;
+
+  const localArticle = layer.querySelector('article[data-testid="tweet"], article');
+  const url = (localArticle && getTweetUrl(localArticle)) || getTweetUrlFromLocation();
+  if (!url) return;
+
+  const article = getPopupArticle(layer, url) || layer;
+  const actionGroup = (localArticle && findActionGroup(localArticle)) || findActionGroup(layer);
+  if (!actionGroup) return;
+
+  appendButtonToActionGroup(actionGroup, url, article);
+}
+
+function injectPopupButtons() {
+  const layers = Array
+    .from(document.querySelectorAll('[aria-modal="true"], [data-testid="swipe-to-dismiss"], [role="dialog"]'))
+    .filter(isVisiblePopupLayer);
+  const topLayers = layers.filter(layer =>
+    !layers.some(other => other !== layer && other.contains(layer))
+  );
+
+  topLayers.forEach(injectPopupButton);
 }
 
 function injectAll() {
   document.querySelectorAll('article[data-testid="tweet"]').forEach(injectButton);
+  injectPopupButtons();
 }
 
 // ─── Bootstrap ────────────────────────────────────────────────────────────────

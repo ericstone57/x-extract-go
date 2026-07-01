@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eagle Enhancer for X.com
 // @namespace    https://github.com/ericstone57
-// @version      1.1.0
+// @version      1.1.1
 // @description  Enhance Eagle browser extension media collection from X.com with post content, hashtags, author info, and other metadata
 // @author       ericstone57
 // @match        https://x.com/*
@@ -14,6 +14,8 @@
 (function () {
     'use strict';
 
+    const EAGLE_NAME_MAX_BYTES = 180;
+
     // ---------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------
@@ -21,6 +23,41 @@
     /** Find the closest ancestor <article> for a given element */
     function closestArticle(el) {
         return el.closest('article[data-testid="tweet"]') || el.closest('article');
+    }
+
+    function getUtf8ByteLength(value) {
+        if (typeof TextEncoder !== 'undefined') {
+            return new TextEncoder().encode(value).length;
+        }
+        return encodeURIComponent(value).replace(/%[0-9A-F]{2}/gi, 'x').length;
+    }
+
+    function truncateUtf8(value, maxBytes) {
+        if (getUtf8ByteLength(value) <= maxBytes) return value;
+
+        const suffix = '...';
+        const suffixBytes = getUtf8ByteLength(suffix);
+        let result = '';
+        let bytes = 0;
+
+        for (const char of value) {
+            const charBytes = getUtf8ByteLength(char);
+            if (bytes + charBytes + suffixBytes > maxBytes) break;
+            result += char;
+            bytes += charBytes;
+        }
+
+        return result.trimEnd() + suffix;
+    }
+
+    function toSafeEagleName(value, fallback) {
+        const cleaned = (value || fallback || 'Untitled')
+            .replace(/[\\/:*?"<>|\x00-\x1F]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/[. ]+$/g, '');
+
+        return truncateUtf8(cleaned || fallback || 'Untitled', EAGLE_NAME_MAX_BYTES);
     }
 
     /** Extract display name and @handle from an article */
@@ -213,7 +250,7 @@
         if (displayName) titleParts.push(displayName);
         if (handle) titleParts.push(handle);
         if (snippet) titleParts.push('- ' + snippet);
-        const title = titleParts.join(' ');
+        const title = toSafeEagleName(titleParts.join(' '), postURL);
         mediaEl.setAttribute('eagle-title', title);
 
         // ---- eagle-src: original quality image URL ----
