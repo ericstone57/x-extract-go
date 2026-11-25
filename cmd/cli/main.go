@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/binmanager"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 var (
@@ -599,7 +602,7 @@ var eagleImportCmd = &cobra.Command{
 using the Eagle API. Each media file's .info.json metadata is used to
 populate Eagle item fields (name, tags, website, annotation).
 
-Files are imported in batches via /api/item/addFromPaths for efficiency.
+Files are imported in batches via Eagle Web API v2 item/add for efficiency.
 After successful import, files are moved to an 'imported' subdirectory
 to prevent duplicate imports.
 
@@ -640,7 +643,7 @@ or partial imports.`,
 
 		// Check Eagle is reachable
 		if !dryRun {
-			if err := checkEagleRunning(eagleCfg.APIEndpoint); err != nil {
+			if err := checkEagleRunning(eagleCfg); err != nil {
 				if importLog != nil {
 					importLog.Logf("Error: %v", err)
 				}
@@ -681,7 +684,7 @@ or partial imports.`,
 			}
 		}
 
-		// Process in batches: one POST /api/item/addFromPaths per batch, then
+		// Process in batches: one POST /api/v2/item/add per batch, then
 		// verify each returned ID (1s poll interval — Eagle indexes images in
 		// well under a second). Batched submission lets Eagle parallelize the
 		// imports internally instead of serializing on round-trip latency.
@@ -694,7 +697,7 @@ or partial imports.`,
 			writeEagleImportStdout(importLog, "[%d-%d/%d] Submitting batch of %d ...\n",
 				start+1, end, total, len(batch))
 
-			ids, err := eagleAddFromPathsBatch(eagleCfg.APIEndpoint, batch, eagleCfg.FolderID, eagleCfg.MaxRetries)
+			ids, err := eagleAddItemsBatch(eagleCfg, batch)
 			if err != nil {
 				writeEagleImportStdout(importLog, "  ✗ Batch submit failed: %v\n", err)
 				failed += len(batch)
@@ -709,7 +712,7 @@ or partial imports.`,
 
 			// Verify each item in the batch and move successful ones.
 			for i, item := range batch {
-				if verifyEagleImport(eagleCfg.APIEndpoint, ids[i], item.Path, importLog) {
+				if verifyEagleImport(eagleCfg, ids[i], item.Path, importLog) {
 					writeEagleImportStdout(importLog, "  ✓ %s\n", filepath.Base(item.Path))
 					imported++
 					if importedDir != "" {
@@ -777,16 +780,15 @@ func logEagleImportMessage(importLog *infrastructure.ImportLogger, message strin
 	}
 }
 
+// newEagleClient creates an Eagle Web API v2 client from config.
+func newEagleClient(cfg domain.EagleConfig, timeout time.Duration) *eagle.Client {
+	return eagle.NewClient(cfg.APIEndpoint, cfg.APIToken, &http.Client{Timeout: timeout})
+}
+
 // checkEagleRunning verifies that Eagle App's API server is accessible.
-func checkEagleRunning(apiEndpoint string) error {
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(apiEndpoint + "/api/application/info")
-	if err != nil {
-		return fmt.Errorf("Eagle App is not running or not reachable at %s: %w", apiEndpoint, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Eagle App returned status %d from %s", resp.StatusCode, apiEndpoint)
+func checkEagleRunning(cfg domain.EagleConfig) error {
+	if _, err := newEagleClient(cfg, 5*time.Second).AppInfo(context.Background()); err != nil {
+		return fmt.Errorf("Eagle App is not running or not reachable at %s: %w", cfg.APIEndpoint, err)
 	}
 	return nil
 }
@@ -838,26 +840,21 @@ func scanForEagleItems(completedDir string) ([]*domain.EagleItem, int) {
 	return items, skipped
 }
 
-// eagleAddFromPathsBatch submits multiple items to Eagle in a single
-// /api/item/addFromPaths call. Returns the list of created item IDs in the
-// same order as the input. Eagle imports items in parallel internally, so a
-// batched POST is dramatically faster than N single-item POSTs.
-func eagleAddFromPathsBatch(apiEndpoint string, items []*domain.EagleItem, folderID string, maxRetries int) ([]string, error) {
+// eagleAddItemsBatch submits multiple items to Eagle in a single item/add
+// call. Returns the list of created item IDs in the same order as the input.
+// Eagle imports items in parallel internally, so a batched POST is
+// dramatically faster than N single-item POSTs.
+func eagleAddItemsBatch(cfg domain.EagleConfig, items []*domain.EagleItem) ([]string, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
+	maxRetries := cfg.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = 3
 	}
-
-	type addFromPathsRequest struct {
-		Items    []*domain.EagleItem `json:"items"`
-		FolderID string              `json:"folderId,omitempty"`
-	}
-	payload := addFromPathsRequest{Items: items, FolderID: folderID}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+	entries := make([]eagle.NewItem, len(items))
+	for i, item := range items {
+		entries[i] = eagle.NewItemFromPath(item, cfg.FolderID)
 	}
 
 	// Larger batches need a longer client timeout — scale roughly with size,
@@ -866,109 +863,30 @@ func eagleAddFromPathsBatch(apiEndpoint string, items []*domain.EagleItem, folde
 	if scaled := time.Duration(len(items)) * 2 * time.Second; scaled > timeout {
 		timeout = scaled
 	}
-	client := &http.Client{Timeout: timeout}
+	client := newEagleClient(cfg, timeout)
 	var lastErr error
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		resp, err := client.Post(apiEndpoint+"/api/item/addFromPaths", "application/json", bytes.NewReader(body))
-		if err != nil {
-			lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
-			time.Sleep(time.Duration(attempt*attempt) * time.Second)
-			continue
+		ids, err := client.AddItems(context.Background(), entries)
+		if err == nil {
+			return ids, nil
 		}
-
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode == http.StatusOK {
-			var result struct {
-				Status string   `json:"status"`
-				Data   []string `json:"data"`
-			}
-			if err := json.Unmarshal(respBody, &result); err != nil {
-				return nil, fmt.Errorf("parse response: %w (body: %s)", err, string(respBody))
-			}
-			if result.Status == "success" {
-				return result.Data, nil
-			}
-			return nil, fmt.Errorf("Eagle API error: %s", string(respBody))
+		if !eagle.IsRetryable(err) {
+			return nil, err
 		}
-
-		lastErr = fmt.Errorf("attempt %d: status %d: %s", attempt, resp.StatusCode, string(respBody))
+		lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
 		time.Sleep(time.Duration(attempt*attempt) * time.Second)
 	}
 
 	return nil, fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
 }
 
-// eagleAddFromPath imports a single file to Eagle via /api/item/addFromPaths.
-// Returns the created item ID on success. The API returns immediately after queuing
-// the import — use waitForItemReady to verify the import is complete before moving files.
-func eagleAddFromPath(apiEndpoint string, item *domain.EagleItem, folderID string, maxRetries int) (string, error) {
-	if maxRetries <= 0 {
-		maxRetries = 3
-	}
-
-	type addFromPathsRequest struct {
-		Items    []*domain.EagleItem `json:"items"`
-		FolderID string              `json:"folderId,omitempty"`
-	}
-
-	payload := addFromPathsRequest{
-		Items:    []*domain.EagleItem{item},
-		FolderID: folderID,
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("marshal request: %w", err)
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	var lastErr error
-
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		resp, err := client.Post(apiEndpoint+"/api/item/addFromPaths", "application/json", bytes.NewReader(body))
-		if err != nil {
-			lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
-			time.Sleep(time.Duration(attempt*attempt) * time.Second)
-			continue
-		}
-
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode == http.StatusOK {
-			var result struct {
-				Status string   `json:"status"`
-				Data   []string `json:"data"`
-			}
-			if err := json.Unmarshal(respBody, &result); err != nil {
-				return "", fmt.Errorf("parse response: %w (body: %s)", err, string(respBody))
-			}
-			if result.Status == "success" && len(result.Data) > 0 {
-				return result.Data[0], nil
-			}
-			if result.Status == "success" {
-				return "", fmt.Errorf("no item ID returned: %s", string(respBody))
-			}
-			return "", fmt.Errorf("Eagle API error: %s", string(respBody))
-		}
-
-		lastErr = fmt.Errorf("attempt %d: status %d: %s", attempt, resp.StatusCode, string(respBody))
-		time.Sleep(time.Duration(attempt*attempt) * time.Second)
-	}
-
-	return "", fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
-}
-
-// verifyEagleImport polls /api/item/info until status="success" is returned.
-// Polls immediately on entry, then waits pollInterval between retries. Eagle
-// indexes most images in well under a second, so a 1s interval typically
-// converges in 1–2 round trips. Timeout scales with file size (60s per 100MB,
-// minimum 30s) so large videos still get enough time. Returns true if
-// verified, false if timed out.
-func verifyEagleImport(apiEndpoint string, itemID string, filePath string, importLog *infrastructure.ImportLogger) bool {
+// verifyEagleImport polls item/get until the item exists. Polls immediately on
+// entry, then waits between retries: 1s at first (Eagle indexes most images in
+// well under a second), growing to 3s so long imports don't flood Eagle's API.
+// Timeout scales with file size (60s per 100MB, minimum 30s) so large videos
+// still get enough time. Returns true if verified, false if timed out.
+func verifyEagleImport(cfg domain.EagleConfig, itemID string, filePath string, importLog *infrastructure.ImportLogger) bool {
 	// Calculate timeout: 60s per 100MB, minimum 30s
 	timeout := 30 * time.Second
 	if info, err := os.Stat(filePath); err == nil {
@@ -979,39 +897,32 @@ func verifyEagleImport(apiEndpoint string, itemID string, filePath string, impor
 		}
 	}
 
-	const pollInterval = 1 * time.Second
-	client := &http.Client{Timeout: 5 * time.Second}
+	pollInterval := 1 * time.Second
+	client := newEagleClient(cfg, 5*time.Second)
 	deadline := time.Now().Add(timeout)
 	attempt := 0
 
 	for {
 		attempt++
 
-		resp, err := client.Get(fmt.Sprintf("%s/api/item/info?id=%s", apiEndpoint, itemID))
-		if err != nil {
+		_, err := client.GetItem(context.Background(), itemID)
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, eagle.ErrItemNotFound):
+			writeEagleImportStderr(importLog, "    [verify] attempt %d: not ready yet (timeout in %ds)\n",
+				attempt, int(time.Until(deadline).Seconds()))
+		default:
 			writeEagleImportStderr(importLog, "    [verify] attempt %d: request error: %v\n", attempt, err)
-		} else {
-			respBody, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-
-			var result struct {
-				Status string      `json:"status"`
-				Data   interface{} `json:"data"`
-			}
-			if err := json.Unmarshal(respBody, &result); err != nil {
-				writeEagleImportStderr(importLog, "    [verify] attempt %d: parse error: %v\n", attempt, err)
-			} else if result.Status == "success" && result.Data != nil {
-				return true
-			} else {
-				writeEagleImportStderr(importLog, "    [verify] attempt %d: not ready yet (status=%q, timeout in %ds)\n",
-					attempt, result.Status, int(time.Until(deadline).Seconds()))
-			}
 		}
 
 		if time.Now().Add(pollInterval).After(deadline) {
 			return false
 		}
 		time.Sleep(pollInterval)
+		if pollInterval < 3*time.Second {
+			pollInterval += time.Second
+		}
 	}
 }
 
@@ -1071,7 +982,7 @@ to actually rename items via Eagle's API.`,
 		eagleCfg := config.Eagle
 
 		// Check Eagle is running
-		if err := checkEagleRunning(eagleCfg.APIEndpoint); err != nil {
+		if err := checkEagleRunning(eagleCfg); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
@@ -1079,7 +990,7 @@ to actually rename items via Eagle's API.`,
 
 		// Fetch all items from Eagle
 		fmt.Println("\nFetching items from Eagle library...")
-		items, err := listEagleItems(eagleCfg.APIEndpoint, folderID)
+		items, err := listEagleItems(eagleCfg, folderID)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error fetching items: %v\n", err)
 			os.Exit(1)
@@ -1094,7 +1005,7 @@ to actually rename items via Eagle's API.`,
 				".webp": true, ".bmp": true, ".svg": true, ".ico": true,
 			}
 			for _, item := range items {
-				ext := strings.ToLower(filepath.Ext(item.Name))
+				ext := "." + strings.ToLower(strings.TrimPrefix(item.Ext, "."))
 				if !imageExts[ext] {
 					filtered = append(filtered, item)
 				}
@@ -1178,7 +1089,7 @@ to actually rename items via Eagle's API.`,
 		if applyRenames {
 			// Get Eagle library path for direct metadata.json modification
 			fmt.Println("\nFetching Eagle library path...")
-			libraryPath, err := getEagleLibraryPath(eagleCfg.APIEndpoint)
+			libraryPath, err := getEagleLibraryPath(eagleCfg)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error getting library path: %v\n", err)
 				os.Exit(1)
@@ -1240,160 +1151,67 @@ type renameItem struct {
 
 // eagleItemInfo represents an item from Eagle API
 type eagleItemInfo struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	ItemType   string `json:"type"`
-	FilePath   string `json:"filePath,omitempty"`
-	FolderID   string `json:"folderId,omitempty"`
-	Website    string `json:"website,omitempty"`
-	Tags       []any  `json:"tags,omitempty"`
-	Annotation string `json:"annotation,omitempty"`
+	ID       string
+	Name     string
+	Ext      string
+	ItemType string
+	FilePath string
 }
 
-// listEagleItems fetches all items from Eagle library
-func listEagleItems(apiEndpoint, folderID string) ([]eagleItemInfo, error) {
-	// Eagle API uses page-based pagination: offset is a page number starting at 0.
-	// limit=100 is used per page; incrementing offset by 1 moves to the next page.
-	const limit = 100
-	client := &http.Client{Timeout: 60 * time.Second}
+// listEagleItems fetches all items (optionally in one folder) from the Eagle library.
+func listEagleItems(cfg domain.EagleConfig, folderID string) ([]eagleItemInfo, error) {
+	// item/get pages by item offset. Pages are large and briefly spaced so a
+	// full-library scan doesn't burst hundreds of calls at Eagle.
+	const limit = 500
+	client := newEagleClient(cfg, 60*time.Second)
+	query := eagle.ItemQuery{Limit: limit}
+	if folderID != "" {
+		query.Folders = []string{folderID}
+	}
 
 	var allItems []eagleItemInfo
-	page := 0
-
 	for {
-		reqURL := fmt.Sprintf("%s/api/item/list?limit=%d&offset=%d", apiEndpoint, limit, page)
-		if folderID != "" {
-			reqURL += "&folders=" + folderID
-		}
-
-		resp, err := client.Get(reqURL)
+		page, err := client.GetItems(context.Background(), query)
 		if err != nil {
-			return nil, fmt.Errorf("request failed: %w", err)
+			return nil, fmt.Errorf("list items: %w", err)
 		}
-
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(respBody))
-		}
-
-		var rawResp map[string]interface{}
-		decodeErr := json.NewDecoder(resp.Body).Decode(&rawResp)
-		resp.Body.Close()
-		if decodeErr != nil {
-			return nil, fmt.Errorf("decode response: %w", decodeErr)
-		}
-
-		status, _ := rawResp["status"].(string)
-		if status != "success" {
-			return nil, fmt.Errorf("API error: %s", status)
-		}
-
-		pageItems := parseEagleItems(rawResp["data"])
 
 		// Stop when the API returns an empty data array — end of results.
-		if len(pageItems) == 0 {
+		if len(page.Items) == 0 {
 			break
 		}
-
-		allItems = append(allItems, pageItems...)
-		fmt.Printf("  Fetched %d items (total: %d)...\n", len(pageItems), len(allItems))
+		for _, item := range page.Items {
+			allItems = append(allItems, eagleItemInfo{ID: item.ID, Name: item.Name, Ext: item.Ext})
+		}
+		fmt.Printf("  Fetched %d items (total: %d)...\n", len(page.Items), len(allItems))
 
 		// Stop when the API returns fewer items than the page size — last page.
-		if len(pageItems) < limit {
+		if len(page.Items) < limit {
 			break
 		}
-
-		page++
+		query.Offset += len(page.Items)
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	return allItems, nil
 }
 
-// parseEagleItems extracts eagleItemInfo from the API response data field.
-func parseEagleItems(data interface{}) []eagleItemInfo {
-	var rawItems []interface{}
-
-	switch v := data.(type) {
-	case []interface{}:
-		rawItems = v
-	case map[string]interface{}:
-		if items, ok := v["items"].([]interface{}); ok {
-			rawItems = items
-		}
-	}
-
-	items := make([]eagleItemInfo, 0, len(rawItems))
-	for _, item := range rawItems {
-		if itemMap, ok := item.(map[string]interface{}); ok {
-			eagleItem := eagleItemInfo{}
-			if id, ok := itemMap["id"].(string); ok {
-				eagleItem.ID = id
-			}
-			if name, ok := itemMap["name"].(string); ok {
-				eagleItem.Name = name
-			}
-			if itemType, ok := itemMap["type"].(string); ok {
-				eagleItem.ItemType = itemType
-			}
-			if fp, ok := itemMap["filePath"].(string); ok {
-				eagleItem.FilePath = fp
-			}
-			if fid, ok := itemMap["folderId"].(string); ok {
-				eagleItem.FolderID = fid
-			}
-			items = append(items, eagleItem)
-		}
-	}
-	return items
-}
-
-// getEagleLibraryPath fetches the current Eagle library path via /api/library/info
-func getEagleLibraryPath(apiEndpoint string) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiEndpoint + "/api/library/info")
+// getEagleLibraryPath fetches the current Eagle library path via library/info.
+func getEagleLibraryPath(cfg domain.EagleConfig) (string, error) {
+	library, err := newEagleClient(cfg, 10*time.Second).LibraryInfo(context.Background())
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return "", err
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(respBody))
+	if library.Path == "" {
+		return "", fmt.Errorf("library path not found in API response")
 	}
-
-	var rawResp map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&rawResp); err != nil {
-		return "", fmt.Errorf("decode response: %w", err)
-	}
-
-	status, _ := rawResp["status"].(string)
-	if status != "success" {
-		return "", fmt.Errorf("API error: %s", status)
-	}
-
-	data, ok := rawResp["data"].(map[string]interface{})
-	if !ok {
-		return "", fmt.Errorf("unexpected response format: missing data")
-	}
-
-	// The library info contains a "library" object with a "path" field,
-	// or the path may be directly in data. Try both.
-	if lib, ok := data["library"].(map[string]interface{}); ok {
-		if p, ok := lib["path"].(string); ok && p != "" {
-			return p, nil
-		}
-	}
-	if p, ok := data["path"].(string); ok && p != "" {
-		return p, nil
-	}
-
-	return "", fmt.Errorf("library path not found in API response")
+	return library.Path, nil
 }
 
 // updateEagleItemName updates an item's name by directly modifying the metadata.json
-// file in Eagle's library folder. The Eagle API /api/item/update does NOT support
-// the "name" field, so we must edit the file directly.
+// file in Eagle's library folder. The legacy v1 item/update did not support the
+// "name" field, so this edits the file directly. (Web API v2 item/update does
+// accept "name"; switching to it would let Eagle rename the files itself.)
 // libraryPath should be the .library folder path (e.g. /path/to/MyLibrary.library)
 func updateEagleItemName(libraryPath, itemID, newName string) error {
 	infoDir := filepath.Join(libraryPath, "images", itemID+".info")
@@ -1878,7 +1696,7 @@ func init() {
 	regenerateMetadataCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
 	eagleImportCmd.Flags().BoolP("dry-run", "n", false, "Preview what would be imported without making changes")
 	eagleImportCmd.Flags().StringP("completed-dir", "d", "", "Completed downloads directory (default: from config)")
-	eagleImportCmd.Flags().Int("batch-size", 5, "Items per /api/item/addFromPaths call. Eagle imports a batch in parallel — keep small (3–8) when the Eagle library is on SMB/NAS or a spinning disk; 15–25 is fine on local SSD")
+	eagleImportCmd.Flags().Int("batch-size", 5, "Items per Eagle item/add call. Eagle imports a batch in parallel — keep small (3–8) when the Eagle library is on SMB/NAS or a spinning disk; 15–25 is fine on local SSD")
 	eagleRenameCmd.Flags().IntP("max-length", "m", 180, "Maximum name length in bytes (default: 180)")
 	eagleRenameCmd.Flags().StringP("folder-id", "f", "", "Only process items in specific folder (optional)")
 	eagleRenameCmd.Flags().BoolP("skip-images", "i", false, "Skip image files, only process videos")
