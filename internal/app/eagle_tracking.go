@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,18 +16,14 @@ import (
 )
 
 func (i *EagleImporter) currentLibrary(ctx context.Context) (domain.EagleLibrary, error) {
-	var data struct {
-		Library domain.EagleLibrary `json:"library"`
-	}
-	err := i.captionRequest(ctx, http.MethodGet, "/api/library/info", nil, &data)
+	library, err := i.api.LibraryInfo(ctx)
 	if err != nil {
-		return data.Library, fmt.Errorf("read Eagle library: %w", err)
+		return library, fmt.Errorf("read Eagle library: %w", err)
 	}
-	if strings.TrimSpace(data.Library.Path) == "" {
-		return data.Library, fmt.Errorf("Eagle did not identify the open library")
+	if strings.TrimSpace(library.Path) == "" {
+		return library, fmt.Errorf("Eagle did not identify the open library")
 	}
-	data.Library.Path = filepath.Clean(data.Library.Path)
-	return data.Library, nil
+	return library, nil
 }
 
 func (i *EagleImporter) requireLibrary(ctx context.Context, expected domain.EagleLibrary) error {

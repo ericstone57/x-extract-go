@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,43 +47,62 @@ type captionTestEagle struct {
 func newCaptionTestEagle(t *testing.T, items []eagleCaptionItem) *captionTestEagle {
 	t.Helper()
 	eagle := &captionTestEagle{items: items, libraryPath: "/test/library.library"}
+	// Models Eagle Web API v2: item/get filters by id or by a case-insensitive
+	// url substring, pages by item offset, and never returns trashed items.
 	eagle.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/application/info":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success"})
-		case "/api/library/info":
+		case "/api/v2/app/info":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]string{"version": "4.0.0"}})
+		case "/api/v2/library/info":
 			eagle.libraryCalls++
 			path := eagle.libraryPath
 			if eagle.switchAfter > 0 && eagle.libraryCalls >= eagle.switchAfter {
 				path = "/different/library.library"
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]interface{}{"library": domain.EagleLibrary{Name: "Test", Path: path}}})
-		case "/api/item/list":
-			eagle.listCalls++
-			if eagle.failList {
-				http.Error(w, "unavailable", 500)
-				return
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": domain.EagleLibrary{Name: "Test", Path: path}})
+		case "/api/v2/item/get":
+			require.Equal(t, http.MethodGet, r.Method)
+			query := r.URL.Query()
+			var matched []eagleCaptionItem
+			for _, item := range eagle.items {
+				if item.IsDeleted {
+					continue
+				}
+				if id := query.Get("id"); id != "" && item.ID != id {
+					continue
+				}
+				if url := query.Get("url"); url != "" && !strings.Contains(strings.ToLower(item.URL), strings.ToLower(url)) {
+					continue
+				}
+				matched = append(matched, item)
 			}
-			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if query.Get("id") == "" {
+				eagle.listCalls++
+				if eagle.failList {
+					http.Error(w, "unavailable", 500)
+					return
+				}
+			}
+			offset, _ := strconv.Atoi(query.Get("offset"))
+			limit, _ := strconv.Atoi(query.Get("limit"))
+			if limit <= 0 {
+				limit = 50
+			}
 			if eagle.failSecondPage && offset >= 100 {
 				http.Error(w, "page failed", 500)
 				return
 			}
-			end := offset + 100
-			if end > len(eagle.items) {
-				end = len(eagle.items)
+			require.LessOrEqual(t, offset, len(matched))
+			end := offset + limit
+			if end > len(matched) {
+				end = len(matched)
 			}
-			require.LessOrEqual(t, offset, len(eagle.items))
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": eagle.items[offset:end]})
-		case "/api/item/info":
-			for _, item := range eagle.items {
-				if item.ID == r.URL.Query().Get("id") {
-					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": item})
-					return
-				}
+			page := matched[offset:end]
+			if page == nil {
+				page = []eagleCaptionItem{}
 			}
-			http.NotFound(w, r)
-		case "/api/item/update":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]interface{}{"data": page, "total": len(matched), "offset": offset, "limit": limit}})
+		case "/api/v2/item/update":
 			if eagle.failUpdate || (eagle.failAfter > 0 && eagle.updates >= eagle.failAfter) {
 				http.Error(w, "unavailable", 500)
 				return
@@ -92,14 +112,15 @@ func newCaptionTestEagle(t *testing.T, items []eagleCaptionItem) *captionTestEag
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 			require.Len(t, payload, 2, "must only update id and annotation")
 			for index := range eagle.items {
-				if eagle.items[index].ID == payload["id"] {
+				if eagle.items[index].ID == payload["id"] && !eagle.items[index].IsDeleted {
 					eagle.items[index].Annotation = payload["annotation"]
 					eagle.updates++
-					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success"})
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": eagle.items[index]})
 					return
 				}
 			}
-			http.NotFound(w, r)
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "error", "message": "item not found"})
 		default:
 			t.Errorf("unexpected Eagle request (must never import): %s", r.URL.Path)
 			http.NotFound(w, r)

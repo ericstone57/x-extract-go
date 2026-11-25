@@ -14,6 +14,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
@@ -32,21 +33,21 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 	}`), 0644))
 
 	var addPayload struct {
-		Items    []domain.EagleItem `json:"items"`
-		FolderID string             `json:"folderId"`
+		Items []eagle.NewItem `json:"items"`
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/application/info":
-			_, _ = w.Write([]byte(`{"status":"success"}`))
-		case "/api/library/info":
-			_, _ = w.Write([]byte(`{"status":"success","data":{"library":{"name":"Test","path":"/test/library.library"}}}`))
-		case "/api/item/addFromPaths":
+		case "/api/v2/app/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"version":"4.0.0"}}`))
+		case "/api/v2/library/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"name":"Test","path":"/test/library.library"}}`))
+		case "/api/v2/item/add":
+			require.Equal(t, http.MethodPost, r.Method)
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&addPayload))
-			_, _ = w.Write([]byte(`{"status":"success","data":["item-1"]}`))
-		case "/api/item/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"ids":["item-1"]}}`))
+		case "/api/v2/item/get":
 			require.Equal(t, "item-1", r.URL.Query().Get("id"))
-			_, _ = w.Write([]byte(`{"status":"success","data":{"id":"item-1","annotation":"Post body"}}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"item-1","annotation":"Post body"}],"total":1,"offset":0,"limit":1}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -86,7 +87,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 	require.Equal(t, "Account - Post title", addPayload.Items[0].Name)
 	require.Equal(t, "Post body", addPayload.Items[0].Annotation)
 	require.Equal(t, "https://x.com/user/status/123", addPayload.Items[0].Website)
-	require.Equal(t, "folder-1", addPayload.FolderID)
+	require.Equal(t, []string{"folder-1"}, addPayload.Items[0].Folders)
 
 	require.NoFileExists(t, mediaPath)
 	require.FileExists(t, filepath.Join(completedDir, "imported", "post.mp4"))
@@ -100,7 +101,7 @@ func TestEagleImporterChecksAvailabilityBeforeImport(t *testing.T) {
 
 	addCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/item/addFromPaths" {
+		if r.URL.Path == "/api/v2/item/add" {
 			addCalled = true
 		}
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
@@ -137,12 +138,12 @@ func TestEagleImporterKeepsReturnedIDsWhenBatchCountDoesNotMatch(t *testing.T) {
 	require.NoError(t, os.WriteFile(mediaPath, []byte("video"), 0644))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/application/info":
-			_, _ = w.Write([]byte(`{"status":"success"}`))
-		case "/api/library/info":
-			_, _ = w.Write([]byte(`{"status":"success","data":{"library":{"name":"Test","path":"/test/library.library"}}}`))
-		case "/api/item/addFromPaths":
-			_, _ = w.Write([]byte(`{"status":"success","data":["item-1","item-2"]}`))
+		case "/api/v2/app/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"version":"4.0.0"}}`))
+		case "/api/v2/library/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"name":"Test","path":"/test/library.library"}}`))
+		case "/api/v2/item/add":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"ids":["item-1","item-2"]}}`))
 		default:
 			http.NotFound(w, r)
 		}

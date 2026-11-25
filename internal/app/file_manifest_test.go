@@ -46,14 +46,55 @@ func TestFileManifestFindsFilesMovedToImportedSubdir(t *testing.T) {
 	require.Equal(t, "post.mp4", files[0].Name)
 }
 
-func TestFileManifestFindsFileFromEagleAPIByWebsite(t *testing.T) {
+// eagleV2TestServer models the Eagle Web API v2 calls the manifest makes:
+// library/info and item/get filtered by a case-insensitive url substring.
+func eagleV2TestServer(t *testing.T, libraryPath string, items []map[string]interface{}, onSearch func(url string)) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/library/info":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]string{"name": "Test", "path": libraryPath}})
+		case "/api/v2/item/get":
+			search := r.URL.Query().Get("url")
+			require.NotEmpty(t, search)
+			if onSearch != nil {
+				onSearch(search)
+			}
+			matched := []map[string]interface{}{}
+			for _, item := range items {
+				if strings.Contains(strings.ToLower(item["url"].(string)), strings.ToLower(search)) {
+					matched = append(matched, item)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]interface{}{"data": matched, "total": len(matched), "offset": 0, "limit": 100}})
+		default:
+			t.Errorf("unexpected Eagle request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// writeEagleItemFile creates <library>/images/<id>.info/<fileName>.
+func writeEagleItemFile(t *testing.T, libraryPath, id, fileName, content string) string {
+	t.Helper()
+	dir := filepath.Join(libraryPath, "images", id+".info")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	path := filepath.Join(dir, fileName)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+	return path
+}
+
+func TestFileManifestFindsFileFromEagleAPIByURL(t *testing.T) {
 	completedDir := t.TempDir()
 	incomingDir := filepath.Join(completedDir, "incoming")
 	require.NoError(t, os.MkdirAll(incomingDir, 0755))
 
-	eagleDir := t.TempDir()
-	eaglePath := filepath.Join(eagleDir, "eagle-post.mp4")
-	require.NoError(t, os.WriteFile(eaglePath, []byte("video"), 0644))
+	library := t.TempDir()
+	eaglePath := writeEagleItemFile(t, library, "eagle-item-1", "Example post.mp4", "video")
+	writeEagleItemFile(t, library, "eagle-item-1", "metadata.json", "{}")
 
 	originalPath := filepath.Join(completedDir, "post.mp4")
 	sourceURL := "https://x.com/example/status/12345"
@@ -63,25 +104,9 @@ func TestFileManifestFindsFileFromEagleAPIByWebsite(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/item/list", r.URL.Path)
-		require.NotEmpty(t, r.URL.Query().Get("keyword"))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"status": "success",
-			"data": {
-				"items": [
-					{
-						"id": "eagle-item-1",
-						"name": "Example post",
-						"website": "https://x.com/example/status/12345",
-						"filePath": ` + quoteJSON(eaglePath) + `
-					}
-				]
-			}
-		}`))
-	}))
-	defer server.Close()
+	server := eagleV2TestServer(t, library, []map[string]interface{}{
+		{"id": "eagle-item-1", "name": "Example post", "ext": "mp4", "url": sourceURL},
+	}, nil)
 
 	download := &domain.Download{
 		ID:       "task1234",
@@ -91,93 +116,59 @@ func TestFileManifestFindsFileFromEagleAPIByWebsite(t *testing.T) {
 		Metadata: string(metadata),
 	}
 	manifest := NewFileManifestService(completedDir, incomingDir)
-	manifest.SetEagleAPIEndpoint(server.URL)
+	manifest.SetEagleAPI(server.URL, "")
 
 	files, err := manifest.Build(download)
 
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 	require.Equal(t, eaglePath, files[0].Path)
-	require.Equal(t, "eagle-post.mp4", files[0].Name)
+	require.Equal(t, "Example post.mp4", files[0].Name)
 }
 
 func TestFileManifestFindsEagleFileWithCanonicalURL(t *testing.T) {
 	completedDir := t.TempDir()
-	eagleDir := t.TempDir()
-	eaglePath := filepath.Join(eagleDir, "canonical-post.jpg")
-	require.NoError(t, os.WriteFile(eaglePath, []byte("image"), 0644))
+	library := t.TempDir()
+	eaglePath := writeEagleItemFile(t, library, "eagle-item-2", "Canonical post.jpg", "image")
 
-	seenCanonicalKeyword := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/item/list", r.URL.Path)
-		keyword := r.URL.Query().Get("keyword")
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(keyword, "?") {
-			_, _ = w.Write([]byte(`{"status":"success","data":{"items":[]}}`))
-			return
+	seenTokenSearch := false
+	server := eagleV2TestServer(t, library, []map[string]interface{}{
+		{"id": "eagle-item-2", "name": "Canonical post", "ext": "jpg", "url": "https://twitter.com/example/status/67890"},
+	}, func(search string) {
+		if search == "67890" {
+			seenTokenSearch = true
 		}
-		seenCanonicalKeyword = true
-		_, _ = w.Write([]byte(`{
-			"status": "success",
-			"data": [
-				{
-					"id": "eagle-item-2",
-					"name": "Canonical post",
-					"website": "https://twitter.com/example/status/67890",
-					"filePath": ` + quoteJSON(eaglePath) + `
-				}
-			]
-		}`))
-	}))
-	defer server.Close()
+	})
 
 	download := &domain.Download{
 		ID:       "task5678",
-		URL:      "https://twitter.com/example/status/67890?s=20",
+		URL:      "https://x.com/example/status/67890?s=20",
 		Status:   domain.StatusCompleted,
 		FilePath: filepath.Join(completedDir, "missing.jpg"),
 	}
 	manifest := NewFileManifestService(completedDir, filepath.Join(completedDir, "incoming"))
-	manifest.SetEagleAPIEndpoint(server.URL)
+	manifest.SetEagleAPI(server.URL, "")
 
 	files, err := manifest.Build(download)
 
 	require.NoError(t, err)
-	require.True(t, seenCanonicalKeyword)
+	require.True(t, seenTokenSearch)
 	require.Len(t, files, 1)
 	require.Equal(t, eaglePath, files[0].Path)
 }
 
-func TestFileManifestDerivesEagleFileFromThumbnailPath(t *testing.T) {
+func TestFileManifestFindsEagleFileStoredInDifferentUnicodeForm(t *testing.T) {
 	completedDir := t.TempDir()
-	eagleDir := t.TempDir()
-	eaglePath := filepath.Join(eagleDir, "Imported Post.jpg")
-	require.NoError(t, os.WriteFile(eaglePath, []byte("image"), 0644))
+	library := t.TempDir()
+	// The volume keeps the decomposed (NFD) name; Eagle reports the composed (NFC) one.
+	nfdName := "YūKi post"
+	eaglePath := writeEagleItemFile(t, library, "eagle-item-3", nfdName+".jpg", "image")
+	writeEagleItemFile(t, library, "eagle-item-3", nfdName+"_thumbnail.png", "preview")
 
 	sourceURL := "https://x.com/example/status/99999"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/item/list":
-			_, _ = w.Write([]byte(`{
-				"status": "success",
-				"data": [
-					{
-						"id": "eagle-item-3",
-						"name": "Imported Post",
-						"url": "https://x.com/example/status/99999",
-						"ext": "jpg"
-					}
-				]
-			}`))
-		case "/api/item/thumbnail":
-			require.Equal(t, "eagle-item-3", r.URL.Query().Get("id"))
-			_, _ = w.Write([]byte(`{"status":"success","data":` + quoteJSON(filepath.Join(eagleDir, "Imported%20Post.jpg")) + `}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+	server := eagleV2TestServer(t, library, []map[string]interface{}{
+		{"id": "eagle-item-3", "name": "YūKi post", "ext": "jpg", "url": sourceURL},
+	}, nil)
 
 	download := &domain.Download{
 		ID:       "task9999",
@@ -186,39 +177,27 @@ func TestFileManifestDerivesEagleFileFromThumbnailPath(t *testing.T) {
 		FilePath: filepath.Join(completedDir, "missing.jpg"),
 	}
 	manifest := NewFileManifestService(completedDir, filepath.Join(completedDir, "incoming"))
-	manifest.SetEagleAPIEndpoint(server.URL)
+	manifest.SetEagleAPI(server.URL, "")
 
 	files, err := manifest.Build(download)
 
 	require.NoError(t, err)
 	require.Len(t, files, 1)
-	require.Equal(t, eaglePath, files[0].Path)
-}
-
-func quoteJSON(value string) string {
-	data, _ := json.Marshal(value)
-	return string(data)
+	require.Equal(t, filepath.Base(eaglePath), filepath.Base(files[0].Path))
+	require.EqualValues(t, len("image"), files[0].Size)
 }
 
 func TestFileManifestUsesOriginalNotGeneratedEagleThumbnail(t *testing.T) {
 	for _, ext := range []string{"jpg", "png", "mp4"} {
 		t.Run(ext, func(t *testing.T) {
-			dir := t.TempDir()
-			preview := filepath.Join(dir, "Imported Post_thumbnail.png")
-			original := filepath.Join(dir, "Imported Post."+ext)
-			require.NoError(t, os.WriteFile(preview, []byte("preview"), 0600))
-			require.NoError(t, os.WriteFile(original, []byte("original media"), 0600))
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/api/item/list", "/api/item/info":
-					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": []eagleManifestItem{{ID: "item", Name: "Imported Post", Ext: ext, URL: "https://t.me/test/1"}}})
-				case "/api/item/thumbnail":
-					_ = json.NewEncoder(w).Encode(map[string]string{"status": "success", "data": strings.ReplaceAll(preview, " ", "%20")})
-				}
-			}))
-			defer server.Close()
+			library := t.TempDir()
+			writeEagleItemFile(t, library, "item", "Imported Post_thumbnail.png", "preview")
+			original := writeEagleItemFile(t, library, "item", "Imported Post."+ext, "original media")
+			server := eagleV2TestServer(t, library, []map[string]interface{}{
+				{"id": "item", "name": "Imported Post", "ext": ext, "url": "https://t.me/test/1"},
+			}, nil)
 			manifest := NewFileManifestService(t.TempDir(), t.TempDir())
-			manifest.SetEagleAPIEndpoint(server.URL)
+			manifest.SetEagleAPI(server.URL, "")
 			d := &domain.Download{ID: "task", URL: "https://t.me/test/1", Status: domain.StatusCompleted}
 			files, err := manifest.Build(d)
 			require.NoError(t, err)

@@ -1,75 +1,47 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 type eagleCaptionItem struct {
 	ID         string `json:"id"`
 	URL        string `json:"url"`
-	Website    string `json:"website"`
 	Annotation string `json:"annotation"`
 	IsDeleted  bool   `json:"isDeleted"`
 }
 
 func (item eagleCaptionItem) matches(sources []string) bool {
-	return !item.IsDeleted && item.ID != "" && eagleItemMatchesSources(eagleManifestItem{URL: item.URL, Website: item.Website}, sources)
+	return !item.IsDeleted && item.ID != "" && eagleItemMatchesSources(eagleManifestItem{URL: item.URL}, sources)
 }
 
-func (i *EagleImporter) captionRequest(ctx context.Context, method, path string, payload, target interface{}) error {
-	var body []byte
-	var err error
-	if payload != nil {
-		body, err = json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(i.config.APIEndpoint, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := i.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Eagle returned HTTP %d", resp.StatusCode)
-	}
-	var result struct {
-		Status string          `json:"status"`
-		Data   json.RawMessage `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return err
-	}
-	if result.Status != "success" {
-		return fmt.Errorf("Eagle could not complete the caption request")
-	}
-	if target != nil {
-		return json.Unmarshal(result.Data, target)
-	}
-	return nil
+func captionItemFrom(item eagle.Item) eagleCaptionItem {
+	return eagleCaptionItem{ID: item.ID, URL: item.URL, Annotation: item.Annotation, IsDeleted: item.IsDeleted}
 }
 
+// captionItem reads one item. Eagle v2 never returns trashed items, so an item
+// that is missing (trashed or deleted) is reported with IsDeleted set, which
+// every caller already treats as unavailable.
 func (i *EagleImporter) captionItem(ctx context.Context, id string) (eagleCaptionItem, error) {
-	var item eagleCaptionItem
-	err := i.captionRequest(ctx, http.MethodGet, "/api/item/info?id="+url.QueryEscape(id), nil, &item)
-	if err == nil && item.ID != id {
-		err = fmt.Errorf("Eagle returned a different item")
+	item, err := i.api.GetItem(ctx, id)
+	if errors.Is(err, eagle.ErrItemNotFound) {
+		return eagleCaptionItem{ID: id, IsDeleted: true}, nil
 	}
-	return item, err
+	if err != nil {
+		return eagleCaptionItem{}, err
+	}
+	if item.ID != id {
+		return eagleCaptionItem{}, fmt.Errorf("Eagle returned a different item")
+	}
+	return captionItemFrom(item), nil
 }
 
 // Resolve existing imports by exact source URL, never by title or message ID alone.
@@ -88,25 +60,23 @@ func (i *EagleImporter) findCaptionItems(ctx context.Context, download *domain.D
 			if page >= 100 {
 				return nil, fmt.Errorf("Eagle search is too large; caption refresh stopped without updating items")
 			}
-			query := url.Values{"keyword": {keyword}, "limit": {"100"}, "offset": {fmt.Sprint(page * pageSize)}, "orderBy": {"CREATEDATE"}}
-			var items []eagleCaptionItem
-			if err := i.captionRequest(ctx, http.MethodGet, "/api/item/list?"+query.Encode(), nil, &items); err != nil {
+			// item/get's url filter is a case-insensitive substring match and
+			// returns complete items, so no per-item detail request is needed.
+			result, err := i.api.GetItems(ctx, eagle.ItemQuery{URL: keyword, Offset: page * pageSize, Limit: pageSize})
+			if err != nil {
 				return nil, err
 			}
-			for _, item := range items {
+			for _, raw := range result.Items {
+				item := captionItemFrom(raw)
 				if item.ID == "" || seenItems[item.ID] {
 					continue
 				}
 				seenItems[item.ID] = true
-				detail, err := i.captionItem(ctx, item.ID)
-				if err != nil {
-					return nil, err
-				}
-				if detail.matches(sources) {
-					found = append(found, detail)
+				if item.matches(sources) {
+					found = append(found, item)
 				}
 			}
-			if len(items) < pageSize {
+			if len(result.Items) < pageSize {
 				break
 			}
 		}
@@ -189,7 +159,7 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 		if err := i.requireLibrary(ctx, download.Eagle.Library); err != nil {
 			return result, err
 		}
-		err = i.captionRequest(ctx, http.MethodPost, "/api/item/update", map[string]string{"id": current.ID, "annotation": caption}, nil)
+		err = i.api.UpdateAnnotation(ctx, current.ID, caption)
 		if err != nil {
 			return result, fmt.Errorf("Eagle updated %d items; an update could not be confirmed. Retry to finish: %w", result.Updated, err)
 		}

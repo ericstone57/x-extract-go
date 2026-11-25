@@ -308,7 +308,7 @@ func SanitizeFilename(name string) string {
 }
 
 // WriteEagleMetadata writes an Eagle-compatible metadata JSON file next to the media file.
-// The file is named {basename}.eagle.json and contains fields for Eagle App's /api/item/addFromPath endpoint.
+// The file is named {basename}.eagle.json and mirrors an Eagle import item (path, name, website, tags, annotation, folderId); the importer converts it to a Web API v2 item/add entry.
 // The Name field is sanitized via SanitizeFilename to ensure filesystem compatibility.
 func WriteEagleMetadata(filePath string, meta *domain.MediaMetadata) error {
 	eagle := meta.ToEagleItem(filePath)

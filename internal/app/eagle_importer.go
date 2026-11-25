@@ -1,12 +1,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 	"go.uber.org/zap"
 )
 
@@ -28,45 +27,31 @@ type EagleImporter struct {
 	incomingDir  string
 	logsDir      string
 	fileManifest *FileManifestService
-	client       *http.Client
+	api          *eagle.Client
 	logger       *zap.Logger
 	mu           sync.Mutex
 }
 
 // NewEagleImporter creates an Eagle importer for completed downloads.
 func NewEagleImporter(config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *zap.Logger) *EagleImporter {
+	api := eagle.NewClient(config.APIEndpoint, config.APIToken, &http.Client{Timeout: 30 * time.Second})
 	manifest := NewFileManifestService(completedDir, incomingDir)
-	manifest.SetEagleAPIEndpoint(config.APIEndpoint)
+	manifest.SetEagleClient(api)
 	return &EagleImporter{
 		config:       config,
 		completedDir: completedDir,
 		incomingDir:  incomingDir,
 		logsDir:      logsDir,
 		fileManifest: manifest,
-		client:       &http.Client{Timeout: 30 * time.Second},
+		api:          api,
 		logger:       logger,
 	}
 }
 
 // IsAvailable checks Eagle's local API before any import attempt.
 func (i *EagleImporter) IsAvailable(ctx context.Context) error {
-	endpoint := strings.TrimRight(strings.TrimSpace(i.config.APIEndpoint), "/")
-	if endpoint == "" {
-		return fmt.Errorf("eagle api_endpoint is empty")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/application/info", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := i.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("eagle is not reachable at %s: %w", endpoint, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("eagle returned status %d from %s", resp.StatusCode, endpoint)
-	}
-	return nil
+	_, err := i.api.AppInfo(ctx)
+	return err
 }
 
 // ImportDownload imports the files belonging to one completed download.
@@ -167,7 +152,7 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 	if err := i.requireLibrary(ctx, library); err != nil {
 		return err
 	}
-	ids, err := i.addFromPaths(ctx, items)
+	ids, err := i.addItems(ctx, items)
 	if err != nil {
 		if importLog != nil {
 			importLog.Logf("Import failed for %s: %v", download.ID, err)
@@ -287,56 +272,32 @@ func (i *EagleImporter) metadataForFile(download *domain.Download, filePath stri
 	}
 }
 
-func (i *EagleImporter) addFromPaths(ctx context.Context, items []*domain.EagleItem) ([]string, error) {
+// addItems submits one item/add batch and returns the created IDs in request
+// order. Retryable failures (see eagle.IsRetryable) are retried with quadratic
+// backoff; an error reported by Eagle is returned as is.
+func (i *EagleImporter) addItems(ctx context.Context, items []*domain.EagleItem) ([]string, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
-	endpoint := strings.TrimRight(i.config.APIEndpoint, "/")
 	maxRetries := i.config.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = 3
 	}
-
-	type addFromPathsRequest struct {
-		Items    []*domain.EagleItem `json:"items"`
-		FolderID string              `json:"folderId,omitempty"`
-	}
-	payload := addFromPathsRequest{Items: items, FolderID: i.config.FolderID}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+	entries := make([]eagle.NewItem, len(items))
+	for index, item := range items {
+		entries[index] = eagle.NewItemFromPath(item, i.config.FolderID)
 	}
 
 	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/api/item/addFromPaths", bytes.NewReader(body))
-		if err != nil {
+		ids, err := i.api.AddItems(ctx, entries)
+		if err == nil {
+			return ids, nil
+		}
+		if !eagle.IsRetryable(err) {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := i.client.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
-		} else {
-			respBody, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var result struct {
-					Status string   `json:"status"`
-					Data   []string `json:"data"`
-				}
-				if err := json.Unmarshal(respBody, &result); err != nil {
-					return nil, fmt.Errorf("parse response: %w (body: %s)", err, string(respBody))
-				}
-				if result.Status == "success" {
-					return result.Data, nil
-				}
-				return nil, fmt.Errorf("eagle api error: %s", string(respBody))
-			}
-			lastErr = fmt.Errorf("attempt %d: status %d: %s", attempt, resp.StatusCode, string(respBody))
-		}
-
+		lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
 		select {
 		case <-time.After(time.Duration(attempt*attempt) * time.Second):
 		case <-ctx.Done():
@@ -355,35 +316,27 @@ func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePat
 		}
 	}
 
+	// Poll gently: Eagle's API has stopped answering after bursts of rapid calls.
 	deadline := time.Now().Add(timeout)
-	endpoint := strings.TrimRight(i.config.APIEndpoint, "/")
+	interval := time.Second
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/item/info?id="+itemID, nil)
-		if err == nil {
-			resp, err := i.client.Do(req)
-			if err == nil {
-				var result struct {
-					Status string      `json:"status"`
-					Data   interface{} `json:"data"`
-				}
-				decodeErr := json.NewDecoder(resp.Body).Decode(&result)
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK && decodeErr == nil && result.Status == "success" && result.Data != nil {
-					return true
-				}
-			}
+		if _, err := i.api.GetItem(ctx, itemID); err == nil {
+			return true
 		}
 
-		if time.Now().Add(time.Second).After(deadline) {
+		if time.Now().Add(interval).After(deadline) {
 			return false
 		}
 		if importLog != nil {
 			importLog.Logf("Waiting for Eagle item %s", itemID)
 		}
 		select {
-		case <-time.After(time.Second):
+		case <-time.After(interval):
 		case <-ctx.Done():
 			return false
+		}
+		if interval < 3*time.Second {
+			interval += time.Second
 		}
 	}
 }

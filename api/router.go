@@ -3,8 +3,10 @@ package api
 import (
 	"io"
 	"io/fs"
+	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/yourusername/x-extract-go/api/middleware"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 	dashboard "github.com/yourusername/x-extract-go/web-dashboard"
 )
@@ -81,7 +84,7 @@ func SetupRouterWithConfig(
 			&config.Remote,
 			config.Download.CompletedDir(),
 			config.Download.IncomingDir(),
-			config.Eagle.APIEndpoint,
+			config.Eagle,
 			logAdapter.GetSingleLogger(),
 		)
 		logHandler := handlers.NewLogHandler(logsDir)
@@ -108,7 +111,7 @@ func SetupRouterWithConfig(
 		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog())
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
-		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), config.Eagle.APIEndpoint, filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
+		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 5 * time.Second}), filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)

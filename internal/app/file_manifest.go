@@ -16,24 +16,23 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 // FileManifestService resolves completed download files while keeping access scoped.
 type FileManifestService struct {
-	completedDir     string
-	incomingDir      string
-	eagleAPIEndpoint string
-	eagleHTTPClient  *http.Client
-	lookupSlot       chan struct{}
+	completedDir string
+	incomingDir  string
+	eagleAPI     *eagle.Client
+	lookupSlot   chan struct{}
 }
 
 // NewFileManifestService creates a completed-file manifest resolver.
 func NewFileManifestService(completedDir, incomingDir string) *FileManifestService {
 	return &FileManifestService{
-		completedDir:    completedDir,
-		incomingDir:     incomingDir,
-		eagleHTTPClient: &http.Client{Timeout: 10 * time.Second},
-		lookupSlot:      make(chan struct{}, 1),
+		completedDir: completedDir,
+		incomingDir:  incomingDir,
+		lookupSlot:   make(chan struct{}, 1),
 	}
 }
 
@@ -64,9 +63,14 @@ func (s *FileManifestService) BuildContext(ctx context.Context, download *domain
 	}
 }
 
-// SetEagleAPIEndpoint enables Eagle API lookup for files that were imported.
-func (s *FileManifestService) SetEagleAPIEndpoint(endpoint string) {
-	s.eagleAPIEndpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+// SetEagleAPI enables Eagle API lookup for files that were imported.
+func (s *FileManifestService) SetEagleAPI(endpoint, token string) {
+	s.SetEagleClient(eagle.NewClient(endpoint, token, &http.Client{Timeout: 10 * time.Second}))
+}
+
+// SetEagleClient enables Eagle API lookup through an existing client.
+func (s *FileManifestService) SetEagleClient(client *eagle.Client) {
+	s.eagleAPI = client
 }
 
 // Build returns existing files referenced by the download record and metadata.
@@ -225,19 +229,15 @@ func (s *FileManifestService) importedCandidate(path string) string {
 }
 
 type eagleManifestItem struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	ItemType   string `json:"type"`
-	Ext        string `json:"ext"`
-	FilePath   string `json:"filePath"`
-	FolderID   string `json:"folderId"`
-	Website    string `json:"website"`
-	URL        string `json:"url"`
-	Annotation string `json:"annotation"`
+	ID  string `json:"id"`
+	URL string `json:"url"`
 }
 
+// eagleFileCandidates finds the original files of Eagle items whose source URL
+// matches the download. Web API v2 returns no file paths, so the file is read
+// from the item's folder in the open library (see eagle.OriginalPath).
 func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []string {
-	if s.eagleAPIEndpoint == "" || s.eagleHTTPClient == nil {
+	if !s.eagleAPI.Configured() {
 		return nil
 	}
 
@@ -246,6 +246,8 @@ func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []s
 		return nil
 	}
 
+	ctx := context.Background()
+	libraryPath := ""
 	seenKeywords := make(map[string]bool)
 	seenFiles := make(map[string]bool)
 	paths := make([]string, 0)
@@ -256,31 +258,31 @@ func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []s
 		}
 		seenKeywords[keyword] = true
 
-		items, err := s.eagleSearchItems(keyword)
+		page, err := s.eagleAPI.GetItems(ctx, eagle.ItemQuery{URL: keyword, Limit: 100})
 		if err != nil {
 			continue
 		}
-		for _, item := range items {
-			if !eagleItemMatchesSources(item, sourceURLs) && item.ID != "" {
-				if detail, err := s.eagleItemInfo(item.ID); err == nil {
-					item = mergeEagleItemInfo(item, detail)
-				}
-			}
-			if !eagleItemMatchesSources(item, sourceURLs) {
+		for _, item := range page.Items {
+			if item.ID == "" || !eagleItemMatchesSources(eagleManifestItem{ID: item.ID, URL: item.URL}, sourceURLs) {
 				continue
 			}
-			if item.FilePath == "" && item.ID != "" {
-				if detail, err := s.eagleItemInfo(item.ID); err == nil {
-					item = mergeEagleItemInfo(item, detail)
+			if libraryPath == "" {
+				library, err := s.eagleAPI.LibraryInfo(ctx)
+				if err != nil || library.Path == "" {
+					return nil
 				}
+				libraryPath = library.Path
 			}
-			for _, path := range s.eaglePathsForItem(item) {
-				if path == "" || seenFiles[path] {
-					continue
-				}
-				seenFiles[path] = true
-				paths = append(paths, path)
+			// Only the original file is offered, never the generated preview.
+			path, err := eagle.OriginalPath(libraryPath, item)
+			if err != nil || seenFiles[path] {
+				continue
 			}
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			seenFiles[path] = true
+			paths = append(paths, path)
 		}
 		if len(paths) > 0 {
 			break
@@ -288,28 +290,6 @@ func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []s
 	}
 
 	sort.Strings(paths)
-	return paths
-}
-
-func (s *FileManifestService) eaglePathsForItem(item eagleManifestItem) []string {
-	paths := make([]string, 0, 4)
-	if item.FilePath != "" {
-		paths = append(paths, item.FilePath)
-		return paths
-	}
-	if item.ID == "" {
-		return paths
-	}
-
-	thumbnailPath, err := s.eagleThumbnailPath(item.ID)
-	if err != nil || thumbnailPath == "" {
-		return paths
-	}
-	for _, candidate := range eagleOriginalPathCandidates(thumbnailPath, item.Ext, item.Name) {
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-			return []string{candidate}
-		}
-	}
 	return paths
 }
 
@@ -357,213 +337,10 @@ func eagleSearchKeywords(sourceURLs []string) []string {
 	return keywords
 }
 
-func (s *FileManifestService) eagleSearchItems(keyword string) ([]eagleManifestItem, error) {
-	reqURL, err := url.Parse(s.eagleAPIEndpoint + "/api/item/list")
-	if err != nil {
-		return nil, err
-	}
-	values := reqURL.Query()
-	values.Set("limit", "100")
-	values.Set("offset", "0")
-	values.Set("keyword", keyword)
-	reqURL.RawQuery = values.Encode()
-
-	resp, err := s.eagleHTTPClient.Get(reqURL.String())
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("eagle item list returned %d", resp.StatusCode)
-	}
-
-	var rawResp map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&rawResp); err != nil {
-		return nil, err
-	}
-	status, _ := rawResp["status"].(string)
-	if status != "success" {
-		return nil, fmt.Errorf("eagle item list status %q", status)
-	}
-	return parseEagleManifestItems(rawResp["data"]), nil
-}
-
-func (s *FileManifestService) eagleItemInfo(id string) (eagleManifestItem, error) {
-	reqURL, err := url.Parse(s.eagleAPIEndpoint + "/api/item/info")
-	if err != nil {
-		return eagleManifestItem{}, err
-	}
-	values := reqURL.Query()
-	values.Set("id", id)
-	reqURL.RawQuery = values.Encode()
-
-	resp, err := s.eagleHTTPClient.Get(reqURL.String())
-	if err != nil {
-		return eagleManifestItem{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return eagleManifestItem{}, fmt.Errorf("eagle item info returned %d", resp.StatusCode)
-	}
-
-	var rawResp map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&rawResp); err != nil {
-		return eagleManifestItem{}, err
-	}
-	status, _ := rawResp["status"].(string)
-	if status != "success" {
-		return eagleManifestItem{}, fmt.Errorf("eagle item info status %q", status)
-	}
-	items := parseEagleManifestItems(rawResp["data"])
-	if len(items) == 0 {
-		return eagleManifestItem{}, fmt.Errorf("eagle item info missing data")
-	}
-	return items[0], nil
-}
-
-func parseEagleManifestItems(data interface{}) []eagleManifestItem {
-	var rawItems []interface{}
-
-	switch v := data.(type) {
-	case []interface{}:
-		rawItems = v
-	case map[string]interface{}:
-		if items, ok := v["items"].([]interface{}); ok {
-			rawItems = items
-		} else {
-			rawItems = []interface{}{v}
-		}
-	}
-
-	items := make([]eagleManifestItem, 0, len(rawItems))
-	for _, rawItem := range rawItems {
-		itemMap, ok := rawItem.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		items = append(items, eagleManifestItem{
-			ID:         stringField(itemMap, "id"),
-			Name:       stringField(itemMap, "name"),
-			ItemType:   stringField(itemMap, "type"),
-			Ext:        stringField(itemMap, "ext"),
-			FilePath:   stringField(itemMap, "filePath"),
-			FolderID:   stringField(itemMap, "folderId"),
-			Website:    stringField(itemMap, "website"),
-			URL:        stringField(itemMap, "url"),
-			Annotation: stringField(itemMap, "annotation"),
-		})
-	}
-	return items
-}
-
-func stringField(values map[string]interface{}, key string) string {
-	value, _ := values[key].(string)
-	return value
-}
-
-func mergeEagleItemInfo(base, detail eagleManifestItem) eagleManifestItem {
-	if base.ID == "" {
-		base.ID = detail.ID
-	}
-	if base.Name == "" {
-		base.Name = detail.Name
-	}
-	if base.ItemType == "" {
-		base.ItemType = detail.ItemType
-	}
-	if base.Ext == "" {
-		base.Ext = detail.Ext
-	}
-	if base.FilePath == "" {
-		base.FilePath = detail.FilePath
-	}
-	if base.FolderID == "" {
-		base.FolderID = detail.FolderID
-	}
-	if base.Website == "" {
-		base.Website = detail.Website
-	}
-	if base.URL == "" {
-		base.URL = detail.URL
-	}
-	if base.Annotation == "" {
-		base.Annotation = detail.Annotation
-	}
-	return base
-}
-
-func (s *FileManifestService) eagleThumbnailPath(id string) (string, error) {
-	reqURL, err := url.Parse(s.eagleAPIEndpoint + "/api/item/thumbnail")
-	if err != nil {
-		return "", err
-	}
-	values := reqURL.Query()
-	values.Set("id", id)
-	reqURL.RawQuery = values.Encode()
-
-	resp, err := s.eagleHTTPClient.Get(reqURL.String())
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("eagle item thumbnail returned %d", resp.StatusCode)
-	}
-
-	var rawResp struct {
-		Status string `json:"status"`
-		Data   string `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&rawResp); err != nil {
-		return "", err
-	}
-	if rawResp.Status != "success" {
-		return "", fmt.Errorf("eagle item thumbnail status %q", rawResp.Status)
-	}
-	return rawResp.Data, nil
-}
-
-func eagleOriginalPathCandidates(thumbnailPath, ext, name string) []string {
-	ext = strings.TrimPrefix(strings.TrimSpace(ext), ".")
-	if ext == "" || strings.ContainsAny(ext, `/\\`) {
-		return nil
-	}
-	rawPaths := []string{thumbnailPath}
-	if decoded, err := url.PathUnescape(thumbnailPath); err == nil && decoded != thumbnailPath {
-		rawPaths = append(rawPaths, decoded)
-	}
-
-	seen := make(map[string]bool)
-	paths := make([]string, 0, len(rawPaths)*2)
-	for _, path := range rawPaths {
-		if path == "" {
-			continue
-		}
-		// The thumbnail endpoint can return either the original image or a
-		// generated <name>_thumbnail.png. Never offer the generated preview.
-		base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		base = strings.TrimSuffix(base, "_thumbnail")
-		candidates := []string{filepath.Join(filepath.Dir(path), base+"."+ext)}
-		if name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\\`) {
-			candidates = append([]string{filepath.Join(filepath.Dir(path), name+"."+ext)}, candidates...)
-		}
-		for _, candidate := range candidates {
-			if !seen[candidate] {
-				seen[candidate] = true
-				paths = append(paths, candidate)
-			}
-		}
-	}
-	return paths
-}
-
 func eagleItemMatchesSources(item eagleManifestItem, sourceURLs []string) bool {
-	itemURLs := []string{item.Website, item.URL}
-	for _, itemURL := range itemURLs {
-		for _, sourceURL := range sourceURLs {
-			if sameSourceURL(itemURL, sourceURL) {
-				return true
-			}
+	for _, sourceURL := range sourceURLs {
+		if sameSourceURL(item.URL, sourceURL) {
+			return true
 		}
 	}
 	return false

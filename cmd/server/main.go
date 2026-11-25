@@ -223,7 +223,7 @@ func runServer() {
 	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
-	fileManifest.SetEagleAPIEndpoint(config.Eagle.APIEndpoint)
+	fileManifest.SetEagleAPI(config.Eagle.APIEndpoint, config.Eagle.APIToken)
 
 	// Start queue manager
 	ctx, cancel := context.WithCancel(context.Background())

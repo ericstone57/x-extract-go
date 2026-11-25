@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 func thumbnailFixture(t *testing.T) (*ThumbnailHandler, *gin.Engine, string, string, []byte) {
@@ -46,7 +47,7 @@ func thumbnailFixture(t *testing.T) (*ThumbnailHandler, *gin.Engine, string, str
 		}
 	}
 	require.NotEmpty(t, id)
-	h := NewThumbnailHandler(repo, "", t.TempDir())
+	h := NewThumbnailHandler(repo, nil, t.TempDir())
 	r := gin.New()
 	r.GET("/files/:id/thumbnail", h.Thumbnail)
 	return h, r, id, path, data.Bytes()
@@ -56,20 +57,25 @@ func thumbnailRequest(r http.Handler, id string) *httptest.ResponseRecorder {
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/files/"+id+"/thumbnail", nil))
 	return w
 }
-func eagleThumbnailServer(t *testing.T, h *ThumbnailHandler, path string, deleted bool) *atomic.Int32 {
+
+// eagleThumbnailServer models Eagle Web API v2: library/info reports
+// openLibrary, and item/get returns ITEM1 unless it is in the trash.
+func eagleThumbnailServer(t *testing.T, h *ThumbnailHandler, openLibrary string, deleted bool) *atomic.Int32 {
 	t.Helper()
 	calls := &atomic.Int32{}
-	library := filepath.Dir(filepath.Dir(filepath.Dir(path)))
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var data interface{}
 		switch r.URL.Path {
-		case "/api/library/info":
-			data = map[string]interface{}{"library": domain.EagleLibrary{Path: library}}
-		case "/api/item/info":
-			data = map[string]interface{}{"id": "ITEM1", "isDeleted": deleted}
-		case "/api/item/thumbnail":
-			data = path
+		case "/api/v2/library/info":
+			data = domain.EagleLibrary{Name: "test", Path: openLibrary}
+		case "/api/v2/item/get":
+			require.Equal(t, "ITEM1", r.URL.Query().Get("id"))
+			items := []map[string]interface{}{}
+			if !deleted { // v2 never returns trashed items
+				items = append(items, map[string]interface{}{"id": "ITEM1", "name": "photo", "ext": "jpg"})
+			}
+			data = map[string]interface{}{"data": items, "total": len(items), "offset": 0, "limit": 1}
 		default:
 			t.Errorf("unexpected Eagle endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -78,47 +84,66 @@ func eagleThumbnailServer(t *testing.T, h *ThumbnailHandler, path string, delete
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": data})
 	}))
 	t.Cleanup(s.Close)
-	h.endpoint = s.URL
+	h.api = eagle.NewClient(s.URL, "", nil)
 	return calls
 }
+
+// libraryOf returns the library folder of a thumbnail at <library>/images/<id>.info/<file>.
+func libraryOf(path string) string { return filepath.Dir(filepath.Dir(filepath.Dir(path))) }
+
 func TestEagleThumbnailCacheSurvivesOfflineAndTaskDeletion(t *testing.T) {
 	h, r, id, path, want := thumbnailFixture(t)
-	calls := eagleThumbnailServer(t, h, path, false)
+	calls := eagleThumbnailServer(t, h, libraryOf(path), false)
 	w := thumbnailRequest(r, id)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Equal(t, want, w.Body.Bytes())
 	require.Equal(t, "image/png", w.Header().Get("Content-Type"))
 	require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 2, calls.Load())
 	page, err := h.repo.QueryFiles(domain.CatalogQuery{FileID: id, Limit: 1})
 	require.NoError(t, err)
 	require.NoError(t, h.repo.(*infrastructure.SQLiteDownloadRepository).Delete(page.Items[0].TaskID))
 	require.NoError(t, os.Remove(path))
-	h.endpoint = "http://127.0.0.1:1"
+	h.api = eagle.NewClient("http://127.0.0.1:1", "", nil)
 	w = thumbnailRequest(r, id)
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, want, w.Body.Bytes())
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 2, calls.Load())
 	req := httptest.NewRequest("GET", "/files/"+id+"/thumbnail", nil)
 	req.Header.Set("If-None-Match", w.Header().Get("ETag"))
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, 304, w.Code)
 }
+func TestEagleThumbnailFallsBackToOriginalImage(t *testing.T) {
+	h, r, id, path, want := thumbnailFixture(t)
+	// Eagle makes no _thumbnail.png for some small images; v1 item/thumbnail
+	// then returned the original, and so does the v2 folder lookup.
+	original := filepath.Join(filepath.Dir(path), "photo.jpg")
+	require.NoError(t, os.Rename(path, original))
+	eagleThumbnailServer(t, h, libraryOf(path), false)
+	w := thumbnailRequest(r, id)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, want, w.Body.Bytes())
+}
 func TestEagleThumbnailRejectsWrongLibraryDeletedAndNonImage(t *testing.T) {
 	for _, kind := range []string{"wrong-library", "deleted", "non-image", "outside-item"} {
 		t.Run(kind, func(t *testing.T) {
 			h, r, id, path, _ := thumbnailFixture(t)
+			openLibrary := libraryOf(path)
 			if kind == "wrong-library" {
-				path = filepath.Join(t.TempDir(), "images", "ITEM1.info", "photo.png")
+				openLibrary = t.TempDir()
 			}
 			if kind == "non-image" {
 				require.NoError(t, os.WriteFile(path, []byte("<svg onload='alert(1)'/>"), 0600))
 			}
-			if kind == "outside-item" { // Same library, different item directory.
-				path = filepath.Join(filepath.Dir(filepath.Dir(path)), "OTHER.info", "photo.png")
+			if kind == "outside-item" { // The preview links to another item's file.
+				other := filepath.Join(openLibrary, "images", "OTHER.info", "photo_thumbnail.png")
+				require.NoError(t, os.MkdirAll(filepath.Dir(other), 0700))
+				require.NoError(t, os.Rename(path, other))
+				require.NoError(t, os.Symlink(other, path))
 			}
-			eagleThumbnailServer(t, h, path, kind == "deleted")
+			eagleThumbnailServer(t, h, openLibrary, kind == "deleted")
 			w := thumbnailRequest(r, id)
 			require.Equal(t, 503, w.Code)
 			require.NotContains(t, w.Body.String(), path)
@@ -130,7 +155,7 @@ func TestEagleThumbnailRejectsWrongLibraryDeletedAndNonImage(t *testing.T) {
 }
 func TestEagleThumbnailUnknownFileDoesNotContactEagle(t *testing.T) {
 	h, r, _, path, _ := thumbnailFixture(t)
-	calls := eagleThumbnailServer(t, h, path, false)
+	calls := eagleThumbnailServer(t, h, libraryOf(path), false)
 	w := thumbnailRequest(r, "unknown")
 	require.Equal(t, 404, w.Code)
 	require.Zero(t, calls.Load())

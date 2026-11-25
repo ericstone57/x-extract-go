@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -13,7 +12,6 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 )
 
 const thumbnailLimit = 8 << 20
@@ -35,15 +34,17 @@ var eagleThumbnailID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 // ThumbnailHandler resolves only persisted Eagle destinations. No client-supplied
 // paths or directory scans are used to find media. Cache scans are local only.
 type ThumbnailHandler struct {
-	repo               domain.CatalogRepository
-	endpoint, cacheDir string
-	client             *http.Client
-	slots              chan struct{}
-	cacheMu            sync.Mutex
+	repo     domain.CatalogRepository
+	api      *eagle.Client
+	cacheDir string
+	slots    chan struct{}
+	cacheMu  sync.Mutex
 }
 
-func NewThumbnailHandler(repo domain.CatalogRepository, endpoint, cacheDir string) *ThumbnailHandler {
-	return &ThumbnailHandler{repo: repo, endpoint: strings.TrimRight(endpoint, "/"), cacheDir: cacheDir, client: &http.Client{Timeout: 5 * time.Second}, slots: make(chan struct{}, 2)}
+// NewThumbnailHandler serves cached or Eagle-provided thumbnails. api may be
+// nil, in which case only cached thumbnails are served.
+func NewThumbnailHandler(repo domain.CatalogRepository, api *eagle.Client, cacheDir string) *ThumbnailHandler {
+	return &ThumbnailHandler{repo: repo, api: api, cacheDir: cacheDir, slots: make(chan struct{}, 2)}
 }
 
 func (h *ThumbnailHandler) Thumbnail(c *gin.Context) {
@@ -134,99 +135,54 @@ func (h *ThumbnailHandler) respond(c *gin.Context, data []byte) {
 func (h *ThumbnailHandler) cachePath(d domain.FileDestination) string {
 	return filepath.Join(h.cacheDir, fmt.Sprintf("%x.thumb", sha256.Sum256([]byte(filepath.Clean(d.Location)+"\x00"+d.ExternalID))))
 }
-func (h *ThumbnailHandler) request(ctx context.Context, path string, output interface{}) error {
-	if h.endpoint == "" {
-		return errors.New("Eagle unavailable")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.endpoint+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return errors.New("Eagle unavailable")
-	}
-	var result struct {
-		Status string          `json:"status"`
-		Data   json.RawMessage `json:"data"`
-	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&result); err != nil {
-		return err
-	}
-	if result.Status != "success" {
-		return errors.New("Eagle unavailable")
-	}
-	return json.Unmarshal(result.Data, output)
-}
 func (h *ThumbnailHandler) fetch(ctx context.Context, d domain.FileDestination) ([]byte, error) {
-	var library struct {
-		Library domain.EagleLibrary `json:"library"`
-	}
-	if err := h.request(ctx, "/api/library/info", &library); err != nil {
+	library, err := h.api.LibraryInfo(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if filepath.Clean(library.Library.Path) != filepath.Clean(d.Location) {
+	if filepath.Clean(library.Path) != filepath.Clean(d.Location) {
 		return nil, errors.New("original Eagle library is not open")
 	}
-	var item struct {
-		ID      string `json:"id"`
-		Deleted bool   `json:"isDeleted"`
-	}
-	if err := h.request(ctx, "/api/item/info?id="+url.QueryEscape(d.ExternalID), &item); err != nil {
-		return nil, err
-	}
-	if item.ID != d.ExternalID || item.Deleted {
+	item, err := h.api.GetItem(ctx, d.ExternalID)
+	if errors.Is(err, eagle.ErrItemNotFound) {
 		return nil, errors.New("Eagle item unavailable")
 	}
-	var path string
-	if err := h.request(ctx, "/api/item/thumbnail?id="+url.QueryEscape(d.ExternalID), &path); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	// Trust only a thumbnail returned for this exact item in its recorded library.
-	itemDir := filepath.Join(d.Location, "images", d.ExternalID+".info")
-	var lastErr error
-	paths := []string{path}
-	if decoded, err := url.PathUnescape(path); err == nil && decoded != path {
-		paths = append(paths, decoded)
+	if item.ID != d.ExternalID || item.IsDeleted {
+		return nil, errors.New("Eagle item unavailable")
 	}
-	for _, candidate := range paths {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !filepath.IsAbs(candidate) || filepath.Clean(filepath.Dir(candidate)) != filepath.Clean(itemDir) {
-			continue
-		}
-		real, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		realDir, err := filepath.EvalSymlinks(itemDir)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		realLibrary, err := filepath.EvalSymlinks(d.Location)
-		if err != nil {
-			return nil, err
-		}
-		if realDir != filepath.Join(realLibrary, "images", d.ExternalID+".info") || filepath.Dir(real) != realDir {
-			return nil, errors.New("thumbnail escapes Eagle item")
-		}
-		data, err := readThumbnail(real)
-		if err == nil {
-			return data, nil
-		}
-		lastErr = err
+	// Web API v2 has no thumbnail endpoint; the preview (or the original when
+	// Eagle made none) is read from this item's folder in its recorded library.
+	path, err := eagle.ThumbnailPath(d.Location, item)
+	if err != nil {
+		return nil, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("Eagle thumbnail path unavailable")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	return nil, lastErr
+	// Trust only a file inside this exact item's folder in its recorded library.
+	itemDir := eagle.ItemDir(d.Location, d.ExternalID)
+	if !filepath.IsAbs(path) || filepath.Clean(filepath.Dir(path)) != filepath.Clean(itemDir) {
+		return nil, errors.New("thumbnail escapes Eagle item")
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	realDir, err := filepath.EvalSymlinks(itemDir)
+	if err != nil {
+		return nil, err
+	}
+	realLibrary, err := filepath.EvalSymlinks(d.Location)
+	if err != nil {
+		return nil, err
+	}
+	if realDir != filepath.Join(realLibrary, "images", d.ExternalID+".info") || filepath.Dir(real) != realDir {
+		return nil, errors.New("thumbnail escapes Eagle item")
+	}
+	return readThumbnail(real)
 }
 func readThumbnail(path string) ([]byte, error) {
 	f, err := os.Open(path)
