@@ -238,8 +238,10 @@ x-extract-cli eagle-import --dry-run
 
 `x-extract-cli eagle-import` appends a daily log to `$base_dir/logs/import-YYYYMMDD.log`.
 Set `eagle.auto_import: true` to import each newly completed download
-automatically. The server checks Eagle's local API first and skips import when
-Eagle is not available, so downloads still complete normally.
+automatically. The server checks Eagle's local API (Web API v2, `/api/v2`,
+Eagle 4.0 build 21 or later) first and skips import when Eagle is not
+available, so downloads still complete normally. Set `eagle.api_token` only when
+Eagle runs on another machine; requests from localhost need no token.
 Each invocation is separated by a run ID so RayCast-triggered imports and manual runs share the same file without mixing boundaries.
 
 ### REST API

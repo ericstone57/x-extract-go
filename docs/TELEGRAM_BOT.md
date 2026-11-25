@@ -38,8 +38,8 @@ The implementation uses [Telegram message editing](https://core.telegram.org/bot
 
 ### Original files after Eagle import
 
-File lookup queries Eagle for source-matched items and their paths. Generated `_thumbnail.png` previews are never substituted for original images or videos. Only the selected item paths are read; the bot does not scan the Eagle library or other folders on its volume. The installed Eagle HTTP API exposes metadata and thumbnail paths, not an original-file byte-stream endpoint, so delivery still needs read access to that exact original file.
+File lookup asks Eagle (Web API v2 `item/get`, filtered by source URL) for source-matched items. The v2 API returns item metadata but no file paths or byte stream, so the original is read from that item's own folder in the open library (`<library>/images/<id>.info/`). Generated `_thumbnail.png` previews are never substituted for original images or videos. Only the matched items' folders are listed; the bot does not scan the Eagle library or other folders on its volume. Delivery therefore still needs read access to that exact original file.
 
 Availability checks stop waiting after 20 seconds. A stalled filesystem worker is bounded to prevent repeated clicks from accumulating workers. Uploads have a two-minute deadline, a known multipart content length, and a separate concurrency guard. Explicit Telegram rejections and storage failures have actionable messages. Network timeouts remain uncertain and are never automatically retried.
 
-API references: [Eagle item metadata](https://api.eagle.cool/item/info), [Eagle thumbnail paths](https://api.eagle.cool/item/thumbnail), [Eagle Web API item endpoints](https://developer.eagle.cool/web-api/api/item), and [Telegram sendDocument](https://core.telegram.org/bots/api#senddocument).
+API references: [Eagle Web API v2 item endpoints](https://developer.eagle.cool/web-api/api/item), [Eagle Web API v2 library info](https://developer.eagle.cool/web-api/api/library), and [Telegram sendDocument](https://core.telegram.org/bots/api#senddocument).
