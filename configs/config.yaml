@@ -179,8 +179,12 @@ gallerydl:
 
 # Eagle App import settings
 eagle:
-  # Eagle local API endpoint
+  # Eagle local API endpoint (Eagle Web API v2, served under /api/v2; needs Eagle 4.0 build 21+)
   api_endpoint: "http://localhost:41595"
+
+  # Eagle API token (Eagle > Preferences > Developer). Only needed when Eagle
+  # runs on another machine; requests from localhost are trusted.
+  api_token: ""
 
   # Automatically import each completed download when Eagle is reachable
   auto_import: false

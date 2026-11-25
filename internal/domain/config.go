@@ -153,9 +153,10 @@ type NotificationConfig struct {
 
 // EagleConfig contains Eagle App integration configuration
 type EagleConfig struct {
-	APIEndpoint    string `mapstructure:"api_endpoint"`    // Eagle API URL (default: http://localhost:41595)
+	APIEndpoint    string `mapstructure:"api_endpoint"`    // Eagle API URL (default: http://localhost:41595); Web API v2 lives under /api/v2
+	APIToken       string `mapstructure:"api_token"`       // Eagle API token; only needed when Eagle is on another machine (localhost is trusted)
 	FolderID       string `mapstructure:"folder_id"`       // Target folder ID in Eagle (optional)
-	BatchSize      int    `mapstructure:"batch_size"`      // Items per batch for addFromPaths (default: 50)
+	BatchSize      int    `mapstructure:"batch_size"`      // Items per item/add batch (default: 50)
 	MaxRetries     int    `mapstructure:"max_retries"`     // Max retries per batch on failure (default: 3)
 	AutoImport     bool   `mapstructure:"auto_import"`     // Import each completed download into Eagle when Eagle is available
 	MoveOnSuccess  bool   `mapstructure:"move_on_success"` // Move files to imported/ after successful import (default: true)
