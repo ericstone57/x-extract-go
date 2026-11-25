@@ -4,7 +4,9 @@
  * reach http://localhost:41595 even when the content script runs on https://x.com.
  */
 
-const EAGLE_API_URL = 'http://localhost:41595/api/item/addFromURLs?token=YOUR_EAGLE_API_TOKEN';
+// Eagle Web API v2 item/add: each item is {url, name, website, tags, annotation};
+// Eagle downloads the URL itself (replaces v1 item/addFromURLs).
+const EAGLE_API_URL = 'http://localhost:41595/api/v2/item/add?token=YOUR_EAGLE_API_TOKEN';
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type !== 'saveToEagle') return false;
@@ -14,8 +16,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items: message.items }),
   })
-    .then(r => r.json())
-    .then(data => sendResponse({ ok: true, data }))
+    .then(r => r.json().catch(() => ({ message: `HTTP ${r.status}` })))
+    .then(data => {
+      if (data && data.status === 'success') {
+        sendResponse({ ok: true, data });
+      } else {
+        sendResponse({ ok: false, error: (data && data.message) || 'Eagle rejected the request' });
+      }
+    })
     .catch(err => sendResponse({ ok: false, error: err.message }));
 
   return true; // keep the message channel open for the async response
