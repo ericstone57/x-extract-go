@@ -73,7 +73,7 @@ type DownloadFile struct {
 // NewDownload creates a new download task
 func NewDownload(url string, platform Platform, mode DownloadMode) *Download {
 	return &Download{
-		ID:         uuid.New().String()[:8],
+		ID:         uuid.NewString(),
 		URL:        url,
 		Platform:   platform,
 		Status:     StatusQueued,
