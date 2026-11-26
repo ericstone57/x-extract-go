@@ -206,15 +206,16 @@ func runServer() {
 
 	// Initialize download manager
 	downloadMgr := app.NewDownloadManager(repo, downloaders, notifier, &config.Download, log)
+	eagleImporter := app.NewEagleImporter(
+		&config.Eagle,
+		config.Download.CompletedDir(),
+		config.Download.IncomingDir(),
+		config.Download.LogsDir(),
+		log,
+	)
+	// Manual caption refresh is available even when automatic import is disabled.
+	downloadMgr.SetEagleImporter(eagleImporter)
 	if config.Eagle.AutoImport {
-		eagleImporter := app.NewEagleImporter(
-			&config.Eagle,
-			config.Download.CompletedDir(),
-			config.Download.IncomingDir(),
-			config.Download.LogsDir(),
-			log,
-		)
-		downloadMgr.SetEagleImporter(eagleImporter)
 		log.Info("Eagle auto-import enabled", zap.String("api_endpoint", config.Eagle.APIEndpoint))
 	}
 

@@ -272,3 +272,60 @@ func TestGetNearbyMessages_DifferentChannels(t *testing.T) {
 	assert.Equal(t, "chan1", results[0].ChannelID)
 	assert.Equal(t, "Chan1 nearby", results[0].Text)
 }
+
+func TestUpdateMetadataIfUnchangedDoesNotOverwriteConcurrentChanges(t *testing.T) {
+	repo, cleanup := setupTestRepo(t)
+	defer cleanup()
+	download := domain.NewDownload("https://t.me/example/108", domain.PlatformTelegram, domain.ModeGroup)
+	download.MarkCompleted("video.mp4")
+	download.Metadata = `{"description":"before"}`
+	require.NoError(t, repo.Create(download))
+	changed, err := repo.UpdateMetadataIfUnchanged(download.ID, download.Metadata, `{"description":"after"}`)
+	require.NoError(t, err)
+	require.True(t, changed)
+	changed, err = repo.UpdateMetadataIfUnchanged(download.ID, download.Metadata, `{"description":"stale overwrite"}`)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.NoError(t, repo.Delete(download.ID))
+	changed, err = repo.UpdateMetadataIfUnchanged(download.ID, `{"description":"after"}`, `{}`)
+	require.NoError(t, err)
+	require.False(t, changed)
+}
+
+func TestEagleStateMigratesOldDatabaseAndSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.db")
+	repo, err := NewSQLiteDownloadRepository(path)
+	require.NoError(t, err)
+	download := domain.NewDownload("https://t.me/example/123", domain.PlatformTelegram, domain.ModeGroup)
+	download.MarkCompleted("/downloads/video.mp4")
+	download.Metadata = `{"description":"original caption"}`
+	require.NoError(t, repo.Create(download))
+	// Reproduce the previously deployed schema, then run startup migration.
+	require.NoError(t, repo.db.Exec("ALTER TABLE downloads DROP COLUMN eagle_state").Error)
+	require.NoError(t, repo.Close())
+	repo, err = NewSQLiteDownloadRepository(path)
+	require.NoError(t, err)
+	before, err := repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Nil(t, before.Eagle)
+	require.Equal(t, download.Metadata, before.Metadata)
+	state := &domain.EagleTaskState{
+		Library:      domain.EagleLibrary{Name: "My library", Path: "/volumes/library.library"},
+		ImportStatus: "imported", CaptionStatus: "synced",
+		Items: []domain.EagleTaskItem{{ItemID: "item-1", FilePath: download.FilePath, ImportStatus: "imported", CaptionStatus: "synced"}},
+	}
+	require.NoError(t, repo.UpdateEagleState(download.ID, state))
+	require.NoError(t, repo.Update(before)) // stale general updates retain links
+	require.NoError(t, repo.Close())
+	repo, err = NewSQLiteDownloadRepository(path)
+	require.NoError(t, err)
+	defer repo.Close()
+	after, err := repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Equal(t, state.Library, after.Eagle.Library)
+	require.Equal(t, state.Items, after.Eagle.Items)
+	require.Equal(t, download.Metadata, after.Metadata)
+	require.Equal(t, domain.StatusCompleted, after.Status)
+	require.NoError(t, repo.Delete(download.ID))
+	require.Error(t, repo.UpdateEagleState(download.ID, state))
+}

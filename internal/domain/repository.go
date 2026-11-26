@@ -53,3 +53,9 @@ type DownloadStats struct {
 	Failed     int64 `json:"failed"`
 	Cancelled  int64 `json:"cancelled"`
 }
+
+// DownloadMetadataRepository allows a metadata-only repair without overwriting
+// concurrent task changes or recreating a deleted task.
+type DownloadMetadataRepository interface {
+	UpdateMetadataIfUnchanged(id, previous, metadata string) (bool, error)
+}

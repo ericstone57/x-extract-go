@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -397,4 +398,29 @@ func (r *SQLiteDownloadRepository) GetNearbyMessages(channelID, messageID string
 		return nil, err
 	}
 	return caches, nil
+}
+
+// UpdateMetadataIfUnchanged updates only metadata for an unchanged completed task.
+func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metadata string) (bool, error) {
+	result := r.db.Model(&domain.Download{}).Where("id = ? AND status = ? AND COALESCE(metadata, '') = ?", id, domain.StatusCompleted, previous).Updates(map[string]interface{}{"metadata": metadata, "updated_at": time.Now()})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+// UpdateEagleState never overwrites task metadata or resurrects a deleted task.
+func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.EagleTaskState) error {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	result := r.db.Model(&domain.Download{}).Where("id = ? AND status = ?", id, domain.StatusCompleted).Updates(map[string]interface{}{"eagle_state": string(data), "updated_at": time.Now()})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("task changed or was deleted while saving Eagle state")
+	}
+	return nil
 }

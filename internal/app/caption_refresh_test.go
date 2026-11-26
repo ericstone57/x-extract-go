@@ -1,0 +1,277 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure"
+)
+
+type captionTestDownloader struct {
+	caption          string
+	calls, downloads int
+}
+
+func (d *captionTestDownloader) Platform() domain.Platform { return domain.PlatformTelegram }
+func (d *captionTestDownloader) Validate(string) error     { return nil }
+func (d *captionTestDownloader) Download(context.Context, *domain.Download, domain.DownloadProgressCallback) error {
+	d.downloads++
+	return fmt.Errorf("media download must not run")
+}
+func (d *captionTestDownloader) FetchCaption(context.Context, string) (string, error) {
+	d.calls++
+	return d.caption, nil
+}
+
+type captionTestEagle struct {
+	libraryPath                          string
+	listCalls, libraryCalls, switchAfter int
+	items                                []eagleCaptionItem
+	updates                              int
+	failList, failUpdate                 bool
+	failAfter                            int
+	failSecondPage                       bool
+	server                               *httptest.Server
+}
+
+func newCaptionTestEagle(t *testing.T, items []eagleCaptionItem) *captionTestEagle {
+	t.Helper()
+	eagle := &captionTestEagle{items: items, libraryPath: "/test/library.library"}
+	eagle.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/application/info":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success"})
+		case "/api/library/info":
+			eagle.libraryCalls++
+			path := eagle.libraryPath
+			if eagle.switchAfter > 0 && eagle.libraryCalls >= eagle.switchAfter {
+				path = "/different/library.library"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": map[string]interface{}{"library": domain.EagleLibrary{Name: "Test", Path: path}}})
+		case "/api/item/list":
+			eagle.listCalls++
+			if eagle.failList {
+				http.Error(w, "unavailable", 500)
+				return
+			}
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if eagle.failSecondPage && offset >= 100 {
+				http.Error(w, "page failed", 500)
+				return
+			}
+			end := offset + 100
+			if end > len(eagle.items) {
+				end = len(eagle.items)
+			}
+			require.LessOrEqual(t, offset, len(eagle.items))
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": eagle.items[offset:end]})
+		case "/api/item/info":
+			for _, item := range eagle.items {
+				if item.ID == r.URL.Query().Get("id") {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": item})
+					return
+				}
+			}
+			http.NotFound(w, r)
+		case "/api/item/update":
+			if eagle.failUpdate || (eagle.failAfter > 0 && eagle.updates >= eagle.failAfter) {
+				http.Error(w, "unavailable", 500)
+				return
+			}
+			require.Equal(t, http.MethodPost, r.Method)
+			var payload map[string]string
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			require.Len(t, payload, 2, "must only update id and annotation")
+			for index := range eagle.items {
+				if eagle.items[index].ID == payload["id"] {
+					eagle.items[index].Annotation = payload["annotation"]
+					eagle.updates++
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success"})
+					return
+				}
+			}
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected Eagle request (must never import): %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(eagle.server.Close)
+	return eagle
+}
+
+func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (*DownloadManager, *domain.Download, *captionTestDownloader) {
+	t.Helper()
+	dir := t.TempDir()
+	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(dir, "queue.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, repo.Close()) })
+	download := domain.NewDownload("https://t.me/example/108", domain.PlatformTelegram, domain.ModeGroup)
+	download.MarkCompleted(filepath.Join(dir, "completed", "video.mp4"))
+	download.Metadata = `{"description":"","files":["video.mp4"],"custom_field":{"keep":true}}`
+	require.NoError(t, repo.Create(download))
+	fetcher := &captionTestDownloader{caption: caption}
+	config := domain.DefaultConfig()
+	config.Download.BaseDir = dir
+	manager := NewDownloadManager(repo, map[domain.Platform]domain.Downloader{domain.PlatformTelegram: fetcher}, nil, &config.Download, nil)
+	manager.SetEagleImporter(NewEagleImporter(&domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil))
+	return manager, download, fetcher
+}
+
+func TestRefreshCaptionUpdatesExistingEagleAndLocalMetadata(t *testing.T) {
+	caption := "Album caption\nFull text #example"
+	source := "https://t.me/example/108"
+	eagle := newCaptionTestEagle(t, []eagleCaptionItem{
+		{ID: "empty", URL: source},
+		{ID: "partial", URL: source, Annotation: "Album caption"},
+		{ID: "current", URL: source, Annotation: caption},
+		{ID: "notes", URL: source, Annotation: "My personal notes"},
+		{ID: "different", URL: "https://t.me/another/108"},
+		{ID: "deleted", URL: source, IsDeleted: true},
+	})
+	manager, download, fetcher := captionTestManager(t, eagle, caption)
+	imported := filepath.Join(manager.eagleImporter.completedDir, "imported")
+	require.NoError(t, os.MkdirAll(imported, 0755))
+	sidecar := filepath.Join(imported, "video.info.json")
+	require.NoError(t, os.WriteFile(sidecar, []byte(`{"description":"","title":"Keep title","extra":42}`), 0600))
+	// Original video has already been removed; caption repair still works.
+	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Updated)
+	require.Equal(t, 1, result.Unchanged)
+	require.Equal(t, 1, result.Skipped)
+	require.Equal(t, 0, fetcher.downloads)
+	require.Equal(t, "My personal notes", eagle.items[3].Annotation)
+	require.Empty(t, eagle.items[4].Annotation)
+	require.Empty(t, eagle.items[5].Annotation)
+	stored, err := manager.repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusCompleted, stored.Status)
+	require.Equal(t, download.FilePath, stored.FilePath)
+	var metadata map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(stored.Metadata), &metadata))
+	require.Equal(t, caption, metadata["description"])
+	require.Equal(t, map[string]interface{}{"keep": true}, metadata["custom_field"])
+	data, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &metadata))
+	require.Equal(t, caption, metadata["description"])
+	require.Equal(t, "Keep title", metadata["title"])
+	require.Equal(t, float64(42), metadata["extra"])
+	again, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, err)
+	require.Zero(t, again.Updated)
+	require.Equal(t, 3, again.Unchanged)
+	require.Equal(t, 1, again.Skipped)
+	require.Equal(t, 2, eagle.updates)
+	require.Equal(t, 2, fetcher.calls, "manual refresh must fetch fresh text every time")
+}
+
+func TestRefreshCaptionFailuresPreserveTask(t *testing.T) {
+	for _, scenario := range []string{"empty caption", "no matches", "Eagle offline", "list failure", "update failure", "ineligible", "busy", "missing task"} {
+		t.Run(scenario, func(t *testing.T) {
+			eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: "https://t.me/example/108"}})
+			manager, download, fetcher := captionTestManager(t, eagle, "Caption")
+			id := download.ID
+			switch scenario {
+			case "empty caption":
+				fetcher.caption = ""
+			case "no matches":
+				eagle.items[0].URL = "https://t.me/other/108"
+			case "Eagle offline":
+				eagle.server.Close()
+			case "list failure":
+				eagle.failList = true
+			case "update failure":
+				eagle.failUpdate = true
+			case "ineligible":
+				download.Status = domain.StatusProcessing
+				require.NoError(t, manager.repo.Update(download))
+			case "busy":
+				manager.platformSemaphores[domain.PlatformTelegram] <- struct{}{}
+			case "missing task":
+				id = "missing"
+			}
+			_, err := manager.RefreshCaption(context.Background(), id)
+			require.Error(t, err)
+			require.Zero(t, eagle.updates)
+			require.Zero(t, fetcher.downloads)
+			stored, err := manager.repo.FindByID(download.ID)
+			require.NoError(t, err)
+			require.Equal(t, download.Metadata, stored.Metadata)
+			require.Equal(t, download.Status, stored.Status)
+		})
+	}
+}
+
+func TestEagleCaptionSearchPaginatesAndUsesExactSource(t *testing.T) {
+	items := make([]eagleCaptionItem, 101)
+	for index := range items {
+		items[index] = eagleCaptionItem{ID: fmt.Sprint(index), URL: "https://t.me/other/108"}
+	}
+	items[100].URL = "https://t.me/example/108"
+	eagle := newCaptionTestEagle(t, items)
+	manager, download, _ := captionTestManager(t, eagle, "Caption")
+	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Updated)
+	require.Equal(t, "Caption", eagle.items[100].Annotation)
+	require.Empty(t, eagle.items[0].Annotation)
+}
+
+func TestRefreshCaptionCanResumeAfterPartialEagleFailure(t *testing.T) {
+	source := "https://t.me/example/108"
+	eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: source}, {ID: "two", URL: source}})
+	eagle.failAfter = 1
+	manager, download, _ := captionTestManager(t, eagle, "Caption")
+	partial, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.Error(t, err)
+	require.Equal(t, 1, partial.Updated)
+	require.Contains(t, err.Error(), "Retry")
+	stored, err := manager.repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Equal(t, download.Metadata, stored.Metadata)
+	eagle.failAfter = 0
+	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Updated)
+	require.Equal(t, 1, result.Unchanged)
+	require.Equal(t, 2, eagle.updates)
+}
+
+func TestRefreshCaptionStopsBeforeMutationOnIncompleteSearch(t *testing.T) {
+	items := make([]eagleCaptionItem, 101)
+	for index := range items {
+		items[index] = eagleCaptionItem{ID: fmt.Sprint(index), URL: "https://t.me/example/108"}
+	}
+	eagle := newCaptionTestEagle(t, items)
+	eagle.failSecondPage = true
+	manager, download, _ := captionTestManager(t, eagle, "Caption")
+	_, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.Error(t, err)
+	require.Zero(t, eagle.updates)
+}
+
+func TestRefreshCaptionDoesNotWriteOutsideDownloadDirectories(t *testing.T) {
+	eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: "https://t.me/example/108"}})
+	manager, download, _ := captionTestManager(t, eagle, "Caption")
+	outside := filepath.Join(t.TempDir(), "outside.info.json")
+	original := `{"description":"Personal content"}`
+	require.NoError(t, os.WriteFile(outside, []byte(original), 0600))
+	require.NoError(t, os.MkdirAll(manager.eagleImporter.completedDir, 0755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(manager.eagleImporter.completedDir, "video.info.json")))
+	_, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, err)
+	data, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	require.Equal(t, original, string(data))
+}

@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure"
 )
 
 func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
@@ -38,12 +39,14 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/application/info":
 			_, _ = w.Write([]byte(`{"status":"success"}`))
+		case "/api/library/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"library":{"name":"Test","path":"/test/library.library"}}}`))
 		case "/api/item/addFromPaths":
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&addPayload))
 			_, _ = w.Write([]byte(`{"status":"success","data":["item-1"]}`))
 		case "/api/item/info":
 			require.Equal(t, "item-1", r.URL.Query().Get("id"))
-			_, _ = w.Write([]byte(`{"status":"success","data":{"id":"item-1"}}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":{"id":"item-1","annotation":"Post body"}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -62,10 +65,26 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 		ImportedSubdir: "imported",
 	}, completedDir, incomingDir, logsDir, zap.NewNop())
 
+	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+	require.NoError(t, repo.Create(download))
+	importer.repo = repo
 	require.NoError(t, importer.ImportDownload(context.Background(), download))
+	saved, err := repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Equal(t, "imported", saved.Eagle.ImportStatus)
+	require.Equal(t, "synced", saved.Eagle.CaptionStatus)
+	require.Equal(t, "/test/library.library", saved.Eagle.Library.Path)
+	require.Equal(t, "item-1", saved.Eagle.Items[0].ItemID)
+	require.Equal(t, mediaPath, saved.Eagle.Items[0].FilePath)
+	require.NotNil(t, saved.Eagle.Items[0].ImportedAt)
+	// A second import attempt must never submit another batch.
+	require.ErrorContains(t, importer.ImportDownload(context.Background(), download), "already has saved")
 	require.Len(t, addPayload.Items, 1)
 	require.Equal(t, mediaPath, addPayload.Items[0].Path)
 	require.Equal(t, "Account - Post title", addPayload.Items[0].Name)
+	require.Equal(t, "Post body", addPayload.Items[0].Annotation)
 	require.Equal(t, "https://x.com/user/status/123", addPayload.Items[0].Website)
 	require.Equal(t, "folder-1", addPayload.FolderID)
 
@@ -98,7 +117,53 @@ func TestEagleImporterChecksAvailabilityBeforeImport(t *testing.T) {
 		ImportedSubdir: "imported",
 	}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
 
+	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+	require.NoError(t, repo.Create(download))
+	importer.repo = repo
 	require.Error(t, importer.ImportDownload(context.Background(), download))
+	saved, err := repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", saved.Eagle.ImportStatus)
+	require.NotEmpty(t, saved.Eagle.ImportError)
 	require.False(t, addCalled)
 	require.FileExists(t, mediaPath)
+}
+
+func TestEagleImporterKeepsReturnedIDsWhenBatchCountDoesNotMatch(t *testing.T) {
+	completedDir := t.TempDir()
+	mediaPath := filepath.Join(completedDir, "post.mp4")
+	require.NoError(t, os.WriteFile(mediaPath, []byte("video"), 0644))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/application/info":
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		case "/api/library/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"library":{"name":"Test","path":"/test/library.library"}}}`))
+		case "/api/item/addFromPaths":
+			_, _ = w.Write([]byte(`{"status":"success","data":["item-1","item-2"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	download := domain.NewDownload("https://x.com/user/status/123", domain.PlatformX, domain.ModeDefault)
+	download.MarkCompleted(mediaPath)
+	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+	require.NoError(t, repo.Create(download))
+	importer := NewEagleImporter(&domain.EagleConfig{APIEndpoint: server.URL, MaxRetries: 1}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
+	importer.repo = repo
+	require.ErrorContains(t, importer.ImportDownload(context.Background(), download), "without guessing")
+	saved, err := repo.FindByID(download.ID)
+	require.NoError(t, err)
+	require.Len(t, saved.Eagle.Items, 2)
+	require.Equal(t, "item-1", saved.Eagle.Items[0].ItemID)
+	require.Empty(t, saved.Eagle.Items[0].FilePath)
+	require.Nil(t, saved.Eagle.Items[0].ImportedAt)
+	require.Equal(t, "failed", saved.Eagle.ImportStatus)
+	require.FileExists(t, mediaPath)
+	require.ErrorContains(t, importer.ImportDownload(context.Background(), download), "already has saved")
 }

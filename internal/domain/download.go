@@ -40,21 +40,22 @@ const (
 
 // Download represents a download task
 type Download struct {
-	ID           string         `json:"id" gorm:"primaryKey"`
-	URL          string         `json:"url" gorm:"not null"`
-	Platform     Platform       `json:"platform" gorm:"not null"`
-	Status       DownloadStatus `json:"status" gorm:"not null;index"`
-	Mode         DownloadMode   `json:"mode" gorm:"default:default"`
-	Priority     int            `json:"priority" gorm:"default:0;index"`
-	RetryCount   int            `json:"retry_count" gorm:"default:0"`
-	ErrorMessage string         `json:"error_message,omitempty"`
-	FilePath     string         `json:"file_path,omitempty"`
-	Metadata     string         `json:"metadata,omitempty" gorm:"type:text"`    // JSON metadata
-	ProcessLog   string         `json:"process_log,omitempty" gorm:"type:text"` // Process output log (yt-dlp/tdl)
-	CreatedAt    time.Time      `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt    time.Time      `json:"updated_at" gorm:"autoUpdateTime"`
-	StartedAt    *time.Time     `json:"started_at,omitempty"`
-	CompletedAt  *time.Time     `json:"completed_at,omitempty"`
+	Eagle        *EagleTaskState `json:"eagle,omitempty" gorm:"column:eagle_state;serializer:json;type:text"`
+	ID           string          `json:"id" gorm:"primaryKey"`
+	URL          string          `json:"url" gorm:"not null"`
+	Platform     Platform        `json:"platform" gorm:"not null"`
+	Status       DownloadStatus  `json:"status" gorm:"not null;index"`
+	Mode         DownloadMode    `json:"mode" gorm:"default:default"`
+	Priority     int             `json:"priority" gorm:"default:0;index"`
+	RetryCount   int             `json:"retry_count" gorm:"default:0"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	FilePath     string          `json:"file_path,omitempty"`
+	Metadata     string          `json:"metadata,omitempty" gorm:"type:text"`    // JSON metadata
+	ProcessLog   string          `json:"process_log,omitempty" gorm:"type:text"` // Process output log (yt-dlp/tdl)
+	CreatedAt    time.Time       `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt    time.Time       `json:"updated_at" gorm:"autoUpdateTime"`
+	StartedAt    *time.Time      `json:"started_at,omitempty"`
+	CompletedAt  *time.Time      `json:"completed_at,omitempty"`
 }
 
 // DownloadFile represents a file produced by a completed download.

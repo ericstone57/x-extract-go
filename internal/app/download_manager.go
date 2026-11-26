@@ -51,9 +51,12 @@ func NewDownloadManager(
 	}
 }
 
-// SetEagleImporter enables best-effort Eagle import after downloads complete.
+// SetEagleImporter configures manual caption sync and optional automatic import.
 func (dm *DownloadManager) SetEagleImporter(importer *EagleImporter) {
 	dm.eagleImporter = importer
+	if importer != nil {
+		importer.repo = dm.repo
+	}
 }
 
 // isDownloadAborted re-fetches a download and returns true if it was cancelled or
@@ -219,7 +222,7 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 }
 
 func (dm *DownloadManager) tryEagleImport(download *domain.Download) {
-	if dm.eagleImporter == nil {
+	if dm.eagleImporter == nil || !dm.eagleImporter.config.AutoImport {
 		return
 	}
 

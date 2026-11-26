@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 // EagleImporter imports newly completed downloads into Eagle when Eagle's local
 // API is reachable. Imports are serialized because Eagle writes into one library.
 type EagleImporter struct {
+	repo         domain.DownloadRepository
 	config       *domain.EagleConfig
 	completedDir string
 	incomingDir  string
@@ -68,7 +70,7 @@ func (i *EagleImporter) IsAvailable(ctx context.Context) error {
 }
 
 // ImportDownload imports the files belonging to one completed download.
-func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Download) error {
+func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Download) (returnErr error) {
 	if download == nil {
 		return fmt.Errorf("download is nil")
 	}
@@ -78,6 +80,41 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
+
+	if i.repo == nil {
+		return fmt.Errorf("Eagle task persistence is unavailable")
+	}
+	latest, err := i.repo.FindByID(download.ID)
+	if err != nil || latest == nil || latest.Status != domain.StatusCompleted {
+		return fmt.Errorf("completed task no longer exists")
+	}
+	download = latest
+	if download.Eagle != nil && len(download.Eagle.Items) > 0 {
+		return fmt.Errorf("this task already has saved Eagle item IDs; check its Eagle link instead of importing duplicates")
+	}
+	download.Eagle = &domain.EagleTaskState{ImportStatus: "importing", CaptionStatus: "unknown", Items: []domain.EagleTaskItem{}}
+	if err := i.saveEagleState(download); err != nil {
+		return err
+	}
+	defer func() {
+		if returnErr != nil {
+			download.Eagle.ImportStatus = "failed"
+			for _, item := range download.Eagle.Items {
+				if item.ImportStatus == "imported" {
+					download.Eagle.ImportStatus = "partial"
+					break
+				}
+			}
+			download.Eagle.ImportError = returnErr.Error()
+		} else {
+			download.Eagle.ImportStatus = "imported"
+			download.Eagle.ImportError = ""
+		}
+		summarizeEagleCaptions(download.Eagle)
+		if err := i.saveEagleState(download); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("save Eagle import state: %w", err))
+		}
+	}()
 
 	runID := fmt.Sprintf("auto-%s-%s", download.ID, time.Now().Format("20060102-150405"))
 	importLog, err := infrastructure.NewImportLogger(i.logsDir, runID, i.completedDir, false)
@@ -92,6 +129,15 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 		if importLog != nil {
 			importLog.Logf("Eagle unavailable, skipping %s: %v", download.ID, err)
 		}
+		return err
+	}
+
+	library, err := i.currentLibrary(ctx)
+	if err != nil {
+		return err
+	}
+	download.Eagle.Library = library
+	if err := i.saveEagleState(download); err != nil {
 		return err
 	}
 
@@ -118,6 +164,9 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 		return fmt.Errorf("no media files found for download %s", download.ID)
 	}
 
+	if err := i.requireLibrary(ctx, library); err != nil {
+		return err
+	}
 	ids, err := i.addFromPaths(ctx, items)
 	if err != nil {
 		if importLog != nil {
@@ -125,8 +174,22 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 		}
 		return err
 	}
+	// Save returned IDs immediately, even when verification later fails.
+	for index, id := range ids {
+		link := domain.EagleTaskItem{ItemID: id, ImportStatus: "pending", CaptionStatus: "unknown"}
+		if len(ids) == len(items) {
+			link.FilePath = items[index].Path
+		}
+		download.Eagle.Items = append(download.Eagle.Items, link)
+	}
+	if err := i.saveEagleState(download); err != nil {
+		return err
+	}
 	if len(ids) != len(items) {
-		return fmt.Errorf("eagle returned %d IDs for %d items", len(ids), len(items))
+		return fmt.Errorf("eagle returned %d IDs for %d items; recorded the IDs without guessing file associations", len(ids), len(items))
+	}
+	if err := i.requireLibrary(ctx, library); err != nil {
+		return err
 	}
 
 	imported := 0
@@ -143,7 +206,34 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 	}
 
 	for index, item := range items {
+		if err := i.requireLibrary(ctx, library); err != nil {
+			return err
+		}
 		if i.verifyImport(ctx, ids[index], item.Path, importLog) {
+			if err := i.requireLibrary(ctx, library); err != nil {
+				return err
+			}
+			detail, err := i.captionItem(ctx, ids[index])
+			if err != nil || detail.IsDeleted {
+				return fmt.Errorf("could not verify imported Eagle item %s", ids[index])
+			}
+			link := &download.Eagle.Items[index]
+			now := time.Now()
+			link.ImportStatus = "imported"
+			link.ImportedAt = &now
+			switch {
+			case detail.Annotation == "":
+				link.CaptionStatus = "missing"
+			case detail.Annotation == item.Annotation:
+				link.CaptionStatus = "synced"
+				link.CaptionHash = captionHash(item.Annotation)
+				link.CaptionSyncedAt = &now
+			default:
+				link.CaptionStatus = "unknown"
+			}
+			if err := i.saveEagleState(download); err != nil {
+				return err
+			}
 			imported++
 			if importLog != nil {
 				importLog.Logf("Imported %s as %s", filepath.Base(item.Path), ids[index])

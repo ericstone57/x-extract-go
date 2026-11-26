@@ -99,6 +99,8 @@ func SetupRouterWithConfig(
 			downloads.POST("/:id/send", fileHandler.SendFiles)
 			downloads.POST("/:id/cancel", downloadHandler.CancelDownload)
 			downloads.POST("/:id/retry", downloadHandler.RetryDownload)
+			downloads.POST("/:id/refresh-caption", downloadHandler.RefreshCaption)
+			downloads.POST("/:id/eagle-link", downloadHandler.LinkEagleItems)
 			downloads.DELETE("/:id", downloadHandler.DeleteDownload)
 		}
 
