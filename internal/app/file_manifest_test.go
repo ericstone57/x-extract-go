@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -196,4 +198,49 @@ func TestFileManifestDerivesEagleFileFromThumbnailPath(t *testing.T) {
 func quoteJSON(value string) string {
 	data, _ := json.Marshal(value)
 	return string(data)
+}
+
+func TestFileManifestUsesOriginalNotGeneratedEagleThumbnail(t *testing.T) {
+	for _, ext := range []string{"jpg", "png", "mp4"} {
+		t.Run(ext, func(t *testing.T) {
+			dir := t.TempDir()
+			preview := filepath.Join(dir, "Imported Post_thumbnail.png")
+			original := filepath.Join(dir, "Imported Post."+ext)
+			require.NoError(t, os.WriteFile(preview, []byte("preview"), 0600))
+			require.NoError(t, os.WriteFile(original, []byte("original media"), 0600))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/item/list", "/api/item/info":
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "success", "data": []eagleManifestItem{{ID: "item", Name: "Imported Post", Ext: ext, URL: "https://t.me/test/1"}}})
+				case "/api/item/thumbnail":
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "success", "data": strings.ReplaceAll(preview, " ", "%20")})
+				}
+			}))
+			defer server.Close()
+			manifest := NewFileManifestService(t.TempDir(), t.TempDir())
+			manifest.SetEagleAPIEndpoint(server.URL)
+			d := &domain.Download{ID: "task", URL: "https://t.me/test/1", Status: domain.StatusCompleted}
+			files, err := manifest.Build(d)
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			require.Equal(t, original, files[0].Path)
+			require.EqualValues(t, len("original media"), files[0].Size)
+			// A missing original must not silently become a thumbnail download.
+			require.NoError(t, os.Remove(original))
+			files, err = manifest.Build(d)
+			require.NoError(t, err)
+			require.Empty(t, files)
+		})
+	}
+}
+
+func TestFileManifestContextBoundsBusyStorage(t *testing.T) {
+	manifest := NewFileManifestService(t.TempDir(), t.TempDir())
+	manifest.lookupSlot <- struct{}{} // model a previous blocked filesystem call
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	_, err := manifest.BuildContext(ctx, &domain.Download{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, manifest.lookupSlot, 1)
+	<-manifest.lookupSlot
 }

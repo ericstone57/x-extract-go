@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type FileManifestService struct {
 	incomingDir      string
 	eagleAPIEndpoint string
 	eagleHTTPClient  *http.Client
+	lookupSlot       chan struct{}
 }
 
 // NewFileManifestService creates a completed-file manifest resolver.
@@ -31,6 +33,34 @@ func NewFileManifestService(completedDir, incomingDir string) *FileManifestServi
 		completedDir:    completedDir,
 		incomingDir:     incomingDir,
 		eagleHTTPClient: &http.Client{Timeout: 10 * time.Second},
+		lookupSlot:      make(chan struct{}, 1),
+	}
+}
+
+// BuildContext bounds the caller's wait even when a mounted volume stops answering.
+// A blocked filesystem call keeps the single slot until it returns, preventing
+// repeated clicks from accumulating stuck filesystem workers.
+func (s *FileManifestService) BuildContext(ctx context.Context, download *domain.Download) ([]domain.DownloadFile, error) {
+	select {
+	case s.lookupSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type result struct {
+		files []domain.DownloadFile
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-s.lookupSlot }()
+		files, err := s.Build(download)
+		done <- result{files, err}
+	}()
+	select {
+	case r := <-done:
+		return r.files, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -275,7 +305,11 @@ func (s *FileManifestService) eaglePathsForItem(item eagleManifestItem) []string
 	if err != nil || thumbnailPath == "" {
 		return paths
 	}
-	paths = append(paths, eagleOriginalPathCandidates(thumbnailPath, item.Ext)...)
+	for _, candidate := range eagleOriginalPathCandidates(thumbnailPath, item.Ext, item.Name) {
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return []string{candidate}
+		}
+	}
 	return paths
 }
 
@@ -489,7 +523,11 @@ func (s *FileManifestService) eagleThumbnailPath(id string) (string, error) {
 	return rawResp.Data, nil
 }
 
-func eagleOriginalPathCandidates(thumbnailPath, ext string) []string {
+func eagleOriginalPathCandidates(thumbnailPath, ext, name string) []string {
+	ext = strings.TrimPrefix(strings.TrimSpace(ext), ".")
+	if ext == "" || strings.ContainsAny(ext, `/\\`) {
+		return nil
+	}
 	rawPaths := []string{thumbnailPath}
 	if decoded, err := url.PathUnescape(thumbnailPath); err == nil && decoded != thumbnailPath {
 		rawPaths = append(rawPaths, decoded)
@@ -498,20 +536,22 @@ func eagleOriginalPathCandidates(thumbnailPath, ext string) []string {
 	seen := make(map[string]bool)
 	paths := make([]string, 0, len(rawPaths)*2)
 	for _, path := range rawPaths {
-		if path == "" || seen[path] {
+		if path == "" {
 			continue
 		}
-		seen[path] = true
-		paths = append(paths, path)
-
-		if ext == "" {
-			continue
+		// The thumbnail endpoint can return either the original image or a
+		// generated <name>_thumbnail.png. Never offer the generated preview.
+		base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		base = strings.TrimSuffix(base, "_thumbnail")
+		candidates := []string{filepath.Join(filepath.Dir(path), base+"."+ext)}
+		if name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\\`) {
+			candidates = append([]string{filepath.Join(filepath.Dir(path), name+"."+ext)}, candidates...)
 		}
-		dotExt := "." + strings.TrimPrefix(strings.ToLower(ext), ".")
-		replaced := strings.TrimSuffix(path, filepath.Ext(path)) + dotExt
-		if replaced != path && !seen[replaced] {
-			seen[replaced] = true
-			paths = append(paths, replaced)
+		for _, candidate := range candidates {
+			if !seen[candidate] {
+				seen[candidate] = true
+				paths = append(paths, candidate)
+			}
 		}
 	}
 	return paths
