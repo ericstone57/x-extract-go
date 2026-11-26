@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useCallback, useEffect } from "react";
-import { Header } from "@/components/layout/header";
+import { Refine } from "@refinedev/core";
+import { dataProvider } from "@/lib/data-provider";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import { ToastProvider } from "@/components/ui/toast";
 import { AddDownloadDialog } from "@/components/add-download-dialog";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -16,11 +18,13 @@ import { createContext, useContext } from "react";
 interface RefreshContextType {
   refresh: () => void;
   registerRefresh: (callback: () => void) => void;
+  openAddDownload: () => void;
 }
 
 export const RefreshContext = createContext<RefreshContextType>({
   refresh: () => {},
   registerRefresh: () => {},
+  openAddDownload: () => {},
 });
 
 export function useRefresh() {
@@ -29,7 +33,9 @@ export function useRefresh() {
 
 export function ClientLayout({ children }: ClientLayoutProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [refreshCallback, setRefreshCallback] = useState<(() => void) | null>(null);
+  const [refreshCallback, setRefreshCallback] = useState<(() => void) | null>(
+    null,
+  );
 
   const registerRefresh = useCallback((callback: () => void) => {
     setRefreshCallback(() => callback);
@@ -42,7 +48,10 @@ export function ClientLayout({ children }: ClientLayoutProps) {
   // Suppress Next.js error overlay for expected network errors (server offline)
   // This runs once on mount and applies globally to the entire application
   useEffect(() => {
-    if (typeof window === "undefined" || process.env.NODE_ENV !== "development") {
+    if (
+      typeof window === "undefined" ||
+      process.env.NODE_ENV !== "development"
+    ) {
       return;
     }
 
@@ -88,26 +97,40 @@ export function ClientLayout({ children }: ClientLayoutProps) {
     // Cleanup: restore original handlers on unmount
     return () => {
       console.error = originalConsoleError;
-      window.removeEventListener("unhandledrejection", handleUnhandledRejection);
+      window.removeEventListener(
+        "unhandledrejection",
+        handleUnhandledRejection,
+      );
     };
   }, []); // Empty dependency array = runs once on mount
 
   return (
     <ErrorBoundary>
       <ToastProvider>
-        <RefreshContext.Provider value={{ refresh, registerRefresh }}>
-          <div className="relative min-h-screen flex flex-col">
-            <Header onAddDownload={() => setDialogOpen(true)} />
-            <main className="flex-1 container mx-auto px-4 py-6">{children}</main>
-            <AddDownloadDialog
-              open={dialogOpen}
-              onOpenChange={setDialogOpen}
-              onSuccess={refresh}
-            />
-          </div>
-        </RefreshContext.Provider>
+        <Refine
+          dataProvider={dataProvider}
+          options={{ disableTelemetry: true }}
+        >
+          <Tooltip.Provider delayDuration={200}>
+            <RefreshContext.Provider
+              value={{
+                refresh,
+                registerRefresh,
+                openAddDownload: () => setDialogOpen(true),
+              }}
+            >
+              <div className="relative min-h-screen flex flex-col">
+                <main className="flex-1">{children}</main>
+                <AddDownloadDialog
+                  open={dialogOpen}
+                  onOpenChange={setDialogOpen}
+                  onSuccess={refresh}
+                />
+              </div>
+            </RefreshContext.Provider>
+          </Tooltip.Provider>
+        </Refine>
       </ToastProvider>
     </ErrorBoundary>
   );
 }
-

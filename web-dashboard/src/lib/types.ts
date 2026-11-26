@@ -40,6 +40,7 @@ export interface DownloadMetadata {
 
 // Download entity from API
 export interface Download {
+  eagle?: EagleTaskState;
   id: string;
   url: string;
   platform: Platform;
@@ -152,3 +153,44 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   threads: "Threads",
   gallery: "Gallery",
 };
+
+export interface CaptionRefreshResult extends ApiMessage {
+  updated: number;
+  unchanged: number;
+  skipped: number;
+}
+
+export interface EagleTaskItem {
+  item_id: string;
+  file_path?: string;
+  import_status: string;
+  caption_status: string;
+  imported_at?: string;
+  caption_synced_at?: string;
+}
+
+export interface EagleTaskState {
+  library: { name: string; path: string };
+  import_status: string;
+  caption_status: string;
+  items: EagleTaskItem[];
+  checked_at: string;
+  import_error?: string;
+  caption_error?: string;
+}
+
+export interface CatalogTask {
+ id: string; url: string; platform: Platform; title: string; status: DownloadStatus;
+ file_count: number; destination: string; caption_status: string; import_status: string;
+ needs_attention: boolean; archived: boolean; created_at: string; updated_at: string;
+}
+export interface FileDestination {
+ id: string; file_id: string; kind: string; name: string; location: string;
+ external_id?: string; status: string; imported_at?: string; checked_at?: string;
+}
+export interface FileRecord {
+ id: string; task_id: string; name: string; original_path: string; size: number | null;
+ content_type: string; source_url: string; platform: Platform; recorded_at: string;
+ evidence: string; destinations: FileDestination[] | null;
+}
+export interface CatalogPage<T> { items: T[]; next_cursor?: string; total: number }

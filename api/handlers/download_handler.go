@@ -85,6 +85,13 @@ func (h *DownloadHandler) GetDownload(c *gin.Context) {
 		return
 	}
 
+	// Inspectors load activity separately; retain the legacy response by default.
+	if c.Query("include_log") == "false" {
+		summary := *download
+		summary.ProcessLog = ""
+		c.JSON(http.StatusOK, &summary)
+		return
+	}
 	c.JSON(http.StatusOK, download)
 }
 

@@ -113,8 +113,7 @@ function URLInfoBadge({ info }: { info: URLInfo }) {
     <div className={`flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium ${c.color}`}>
       <span>{c.emoji}</span>
       <span>{c.label}</span>
-      <span className="mx-1 opacity-40">→</span>
-      <span className="font-mono text-xs opacity-70">{c.tool}</span>
+      
     </div>
   );
 }
@@ -291,7 +290,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
             <label htmlFor="url" className="text-sm font-medium">URL</label>
             <Input
               id="url"
-              placeholder="https://x.com/…  https://threads.com/…  https://instagram.com/…"
+              placeholder="Paste the original post link"
               value={url}
               onChange={(e) => { setUrl(e.target.value); setError(""); }}
               disabled={loading}
@@ -317,7 +316,7 @@ export function AddDownloadDialog({ open, onOpenChange, onSuccess }: AddDownload
                   }`}
                 >
                   <div className="font-medium">Group</div>
-                  <div className="text-xs text-muted-foreground mt-0.5">All files in the album/channel</div>
+                  <div className="text-xs text-muted-foreground mt-0.5">All files in this album</div>
                 </button>
                 <button
                   type="button"

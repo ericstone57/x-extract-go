@@ -1,5 +1,7 @@
 import type {
   Download,
+  CaptionRefreshResult,
+  EagleTaskState,
   DownloadProgress,
   DownloadFile,
   DownloadFilesResponse,
@@ -51,7 +53,7 @@ class ApiClient {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
-  private async request<T>(
+  async request<T>(
     endpoint: string,
     options: RequestInit = {}
   ): Promise<T> {
@@ -97,6 +99,16 @@ class ApiClient {
 
   async retryDownload(id: string): Promise<ApiMessage> {
     return this.request<ApiMessage>(`/downloads/${id}/retry`, {
+      method: "POST",
+    });
+  }
+
+  async linkEagleItems(id: string): Promise<ApiMessage & { eagle: EagleTaskState }> {
+    return this.request(`/downloads/${encodeURIComponent(id)}/eagle-link`, { method: "POST" });
+  }
+
+  async refreshCaption(id: string): Promise<CaptionRefreshResult> {
+    return this.request<CaptionRefreshResult>(`/downloads/${encodeURIComponent(id)}/refresh-caption`, {
       method: "POST",
     });
   }
@@ -157,7 +169,7 @@ class ApiClient {
 
       // Use relative path so it works regardless of server port
       // The static dashboard is served by the Go server, so same origin
-      await fetch("/api/v1/downloads?limit=1", {
+      const response = await fetch("/ready", {
         method: "GET",
         signal: controller.signal,
         cache: "no-store",
@@ -165,8 +177,7 @@ class ApiClient {
       });
 
       clearTimeout(timeoutId);
-      // Server is online if we get any response (even error responses mean server is up)
-      return true;
+      return response.ok;
     } catch (error) {
       // Network error, timeout, or abort means server is offline
       if (error instanceof Error && error.name !== "AbortError") {

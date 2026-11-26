@@ -61,7 +61,7 @@ const LazyLogViewer = dynamic(
   }
 );
 
-function DownloadProgressBar({ id }: { id: string }) {
+export function DownloadProgressBar({ id }: { id: string }) {
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
 
   useEffect(() => {
@@ -213,7 +213,7 @@ function DownloadFilesPanel({ download }: { download: Download }) {
   );
 }
 
-function DownloadLogPanel({ download }: { download: Download }) {
+export function DownloadLogPanel({ download }: { download: Download }) {
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -287,6 +287,9 @@ const ITEMS_PER_PAGE = 15;
 export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTableProps) {
   const [page, setPage] = useState(0);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [eagleLoading, setEagleLoading] = useState<Set<string>>(new Set());
+  const [captionLoading, setCaptionLoading] = useState<Set<string>>(new Set());
+  const [taskActionResults, setTaskActionResults] = useState<Record<string, { message: string; error: boolean }>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkActionLoading, setBulkActionLoading] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
@@ -424,6 +427,49 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
     }
   };
 
+  const handleLinkEagle = async (id: string) => {
+    setEagleLoading((previous) => new Set(previous).add(id));
+    try {
+      const result = await api.linkEagleItems(id);
+      const message = `${result.eagle.items.length} Eagle items linked in ${result.eagle.library.name}.`;
+      setTaskActionResults((previous) => ({ ...previous, [id]: { message, error: false } }));
+      addToast({ type: "success", title: "Eagle link verified", description: message });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not verify the Eagle link.";
+      setTaskActionResults((previous) => ({ ...previous, [id]: { message, error: true } }));
+      addToast({ type: "error", title: "Eagle link unavailable", description: message });
+    } finally {
+      setEagleLoading((previous) => { const next = new Set(previous); next.delete(id); return next; });
+      onRefresh();
+    }
+  };
+
+  const handleRefreshCaption = async (id: string) => {
+    setCaptionLoading((previous) => new Set(previous).add(id));
+    setTaskActionResults((previous) => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await api.refreshCaption(id);
+      setTaskActionResults((previous) => ({ ...previous, [id]: { message: result.message, error: false } }));
+      addToast({ type: result.skipped ? "info" : "success", title: "Caption refreshed", description: result.message });
+      onRefresh();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not refresh the caption.";
+      setTaskActionResults((previous) => ({ ...previous, [id]: { message, error: true } }));
+      addToast({ type: "error", title: "Caption refresh incomplete", description: message });
+      onRefresh();
+    } finally {
+      setCaptionLoading((previous) => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+
   const handleCancel = async (id: string) => {
     setActionLoading(id);
     try {
@@ -534,7 +580,7 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
               <TableHead className="w-[100px]">Status</TableHead>
               <TableHead className="w-[100px]">Duration</TableHead>
               <TableHead className="w-[100px]">Files</TableHead>
-              <TableHead className="w-[80px]">Actions</TableHead>
+              <TableHead className="w-[210px]">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -543,7 +589,8 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
               const duration = calculateDuration(download.started_at, download.completed_at);
               const files = metadata?.files || (download.file_path ? [download.file_path] : []);
               const isExpanded = expandedRows.has(download.id);
-              const isLoading = actionLoading === download.id;
+              const refreshingCaption = captionLoading.has(download.id);
+              const isLoading = actionLoading === download.id || refreshingCaption || eagleLoading.has(download.id);
 
               return (
                 <Fragment key={download.id}>
@@ -595,6 +642,21 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                             {truncateText(metadata.description, 50)}
                           </p>
                         )}
+                        {taskActionResults[download.id] && (
+                          <p role="status" className={`text-xs max-w-[300px] ${taskActionResults[download.id].error ? "text-destructive" : "text-muted-foreground"}`}>
+                            {taskActionResults[download.id].message}
+                          </p>
+                        )}
+                        {download.status === "completed" && (
+                          <div className="text-xs text-muted-foreground">
+                            {download.eagle ? (
+                              <>
+                                <span>Eagle: {eagleImportLabel(download.eagle.import_status)} · {download.eagle.items.length} items</span>
+                                <span className="block">Caption: {eagleCaptionLabel(download.eagle.caption_status)}</span>
+                              </>
+                            ) : <span>Eagle: Not checked</span>}
+                          </div>
+                        )}
                         {/* Error message */}
                         {download.error_message && (
                           <p className="text-xs text-destructive truncate max-w-[250px]" title={download.error_message}>
@@ -641,7 +703,10 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
                       {isLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          {refreshingCaption ? "Refreshing caption…" : eagleLoading.has(download.id) ? "Checking Eagle…" : "Working…"}
+                        </span>
                       ) : (
                         <div className="flex items-center gap-1">
                           <Button
@@ -657,6 +722,14 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                               <ChevronRightIcon className="h-4 w-4" />
                             )}
                           </Button>
+                          {download.platform === "telegram" && download.status === "completed" && (
+                            <Button variant="outline" size="sm" className="h-8 whitespace-nowrap"
+                              title="Fetch the Telegram caption and update existing Eagle items"
+                              onClick={() => handleRefreshCaption(download.id)}>
+                              <FileText className="h-3 w-3 mr-1" />
+                              Refresh caption
+                            </Button>
+                          )}
                           {(download.status === "failed" || download.status === "cancelled") && (
                             <Button variant="ghost" size="icon" className="h-8 w-8" title="Restart" onClick={() => handleRetry(download.id)}>
                               <RefreshCw className="h-4 w-4" />
@@ -679,6 +752,39 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
                     <TableRow key={`${download.id}-details`} className="bg-muted/30">
                       <TableCell colSpan={8} className="p-4">
                         <div className="space-y-3">
+                          {download.status === "completed" && (
+                            <section className="rounded-md border p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-3">
+                                <div>
+                                  <p className="text-sm font-medium">Eagle</p>
+                                  <p className="text-xs text-muted-foreground">
+                                    {download.eagle?.library.path ? `Library: ${download.eagle.library.name}` : "Link existing Eagle items to this task."}
+                                  </p>
+                                </div>
+                                <Button variant="outline" size="sm" disabled={isLoading} onClick={() => handleLinkEagle(download.id)}>
+                                  {eagleLoading.has(download.id) ? "Checking…" : download.eagle?.items.length ? "Check Eagle link" : "Link Eagle items"}
+                                </Button>
+                              </div>
+                              {download.eagle && (
+                                <>
+                                  {download.eagle.library.path && <p className="text-xs text-muted-foreground break-all">{download.eagle.library.path}</p>}
+                                  <p className="text-xs text-muted-foreground">Last checked: {formatDate(download.eagle.checked_at)}</p>
+                                  {(download.eagle.import_error || download.eagle.caption_error) && (
+                                    <p className="text-sm text-destructive">{download.eagle.caption_error || download.eagle.import_error}</p>
+                                  )}
+                                  <ul className="space-y-1">
+                                    {download.eagle.items.map((item, index) => (
+                                      <li key={`${item.item_id}-${index}`} className="text-xs flex flex-wrap gap-x-3 gap-y-1">
+                                        <span>{item.file_path ? getFileName(item.file_path) : "Linked Eagle item"}</span>
+                                        <span className="font-mono text-muted-foreground">{item.item_id}</span>
+                                        <span>{eagleImportLabel(item.import_status)} · Caption: {eagleCaptionLabel(item.caption_status)}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </>
+                              )}
+                            </section>
+                          )}
                           {/* Files */}
                           {(files.length > 0 || download.status === "completed") && (
                             <>
@@ -793,4 +899,12 @@ export function DownloadsTable({ downloads, loading, onRefresh }: DownloadsTable
       )}
     </div>
   );
+}
+
+function eagleImportLabel(status: string): string {
+  return ({ importing: "Importing", imported: "Imported", linked: "Linked", partial: "Partly imported", failed: "Import needs attention", pending: "Awaiting verification" } as Record<string, string>)[status] || "Not checked";
+}
+
+function eagleCaptionLabel(status: string): string {
+  return ({ synced: "Synced", missing: "Missing", partial: "Partly synced", failed: "Sync failed", skipped: "Existing notes kept", needs_attention: "Needs attention", unknown: "Not checked" } as Record<string, string>)[status] || "Not checked";
 }
