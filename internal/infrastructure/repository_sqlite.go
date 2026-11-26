@@ -37,12 +37,21 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 		return nil, fmt.Errorf("failed to migrate message cache: %w", err)
 	}
 
-	return &SQLiteDownloadRepository{db: db}, nil
+	repo := &SQLiteDownloadRepository{db: db}
+	if err := repo.migrateCatalog(); err != nil {
+		return nil, fmt.Errorf("migrate download catalog: %w", err)
+	}
+	return repo, nil
 }
 
 // Create creates a new download
 func (r *SQLiteDownloadRepository) Create(download *domain.Download) error {
-	return r.db.Create(download).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(download).Error; err != nil {
+			return err
+		}
+		return syncCatalog(tx, download)
+	})
 }
 
 // FindByURL finds the most recent download matching the URL with any of the given statuses.
@@ -64,22 +73,36 @@ func (r *SQLiteDownloadRepository) FindByURL(url string, statuses []domain.Downl
 // Update updates an existing download
 func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 	// Use Update with explicit columns to ensure all fields are saved
-	return r.db.Model(download).Updates(map[string]interface{}{
-		"status":        download.Status,
-		"file_path":     download.FilePath,
-		"metadata":      download.Metadata,
-		"process_log":   download.ProcessLog,
-		"error_message": download.ErrorMessage,
-		"retry_count":   download.RetryCount,
-		"started_at":    download.StartedAt,
-		"completed_at":  download.CompletedAt,
-		"updated_at":    time.Now(),
-	}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(download).Updates(map[string]interface{}{
+			"status":        download.Status,
+			"file_path":     download.FilePath,
+			"metadata":      download.Metadata,
+			"process_log":   download.ProcessLog,
+			"error_message": download.ErrorMessage,
+			"retry_count":   download.RetryCount,
+			"started_at":    download.StartedAt,
+			"completed_at":  download.CompletedAt,
+			"updated_at":    time.Now(),
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		return r.syncCatalogID(tx, download.ID)
+	})
 }
 
 // Delete deletes a download by ID
 func (r *SQLiteDownloadRepository) Delete(id string) error {
-	return r.db.Delete(&domain.Download{}, "id = ?", id).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Delete(&domain.Download{}, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&domain.CatalogTask{}, "id = ?", id).Error
+	})
 }
 
 // FindByID finds a download by ID
@@ -103,10 +126,28 @@ func (r *SQLiteDownloadRepository) FindByStatus(status domain.DownloadStatus) ([
 // This handles cases where the server was killed during download
 // Returns the number of downloads that were reset
 func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
-	result := r.db.Model(&domain.Download{}).
-		Where("status = ?", domain.StatusProcessing).
-		Update("status", domain.StatusQueued)
-	return result.RowsAffected, result.Error
+	var count int64
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&domain.Download{}).Where("status = ?", domain.StatusProcessing).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		result := tx.Model(&domain.Download{}).Where("id IN ?", ids).Update("status", domain.StatusQueued)
+		if result.Error != nil {
+			return result.Error
+		}
+		count = result.RowsAffected
+		for _, id := range ids {
+			if err := r.syncCatalogID(tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return count, err
 }
 
 // FindPending finds all pending downloads ordered by priority and creation time
@@ -402,11 +443,19 @@ func (r *SQLiteDownloadRepository) GetNearbyMessages(channelID, messageID string
 
 // UpdateMetadataIfUnchanged updates only metadata for an unchanged completed task.
 func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metadata string) (bool, error) {
-	result := r.db.Model(&domain.Download{}).Where("id = ? AND status = ? AND COALESCE(metadata, '') = ?", id, domain.StatusCompleted, previous).Updates(map[string]interface{}{"metadata": metadata, "updated_at": time.Now()})
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected == 1, nil
+	changed := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&domain.Download{}).Where("id = ? AND status = ? AND COALESCE(metadata, '') = ?", id, domain.StatusCompleted, previous).Updates(map[string]interface{}{"metadata": metadata, "updated_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		changed = result.RowsAffected == 1
+		if changed {
+			return r.syncCatalogID(tx, id)
+		}
+		return nil
+	})
+	return changed, err
 }
 
 // UpdateEagleState never overwrites task metadata or resurrects a deleted task.
@@ -415,12 +464,14 @@ func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.Eag
 	if err != nil {
 		return err
 	}
-	result := r.db.Model(&domain.Download{}).Where("id = ? AND status = ?", id, domain.StatusCompleted).Updates(map[string]interface{}{"eagle_state": string(data), "updated_at": time.Now()})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return fmt.Errorf("task changed or was deleted while saving Eagle state")
-	}
-	return nil
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&domain.Download{}).Where("id = ? AND status = ?", id, domain.StatusCompleted).Updates(map[string]interface{}{"eagle_state": string(data), "updated_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("task changed or was deleted while saving Eagle state")
+		}
+		return r.syncCatalogID(tx, id)
+	})
 }

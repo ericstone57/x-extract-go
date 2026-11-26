@@ -104,6 +104,13 @@ func SetupRouterWithConfig(
 			downloads.DELETE("/:id", downloadHandler.DeleteDownload)
 		}
 
+		// Bounded catalog endpoints keep history separate from file availability.
+		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog())
+		v1.GET("/catalog/tasks", catalogHandler.Tasks)
+		v1.GET("/catalog/files", catalogHandler.Files)
+		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
+		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
+
 		// Log endpoints
 		logs := v1.Group("/logs")
 		{

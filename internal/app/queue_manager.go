@@ -597,3 +597,9 @@ func matchesContentID(nameWithoutExt, contentID string, platform domain.Platform
 
 	return false
 }
+
+// Catalog exposes the persisted history capability without changing legacy queue clients.
+func (qm *QueueManager) Catalog() domain.CatalogRepository {
+	repo, _ := qm.repo.(domain.CatalogRepository)
+	return repo
+}
