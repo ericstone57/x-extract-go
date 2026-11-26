@@ -402,3 +402,11 @@ curl -X POST http://localhost:8080/api/v1/downloads/550e8400-e29b-41d4-a716-4466
 # Retry download
 curl -X POST http://localhost:8080/api/v1/downloads/550e8400-e29b-41d4-a716-446655440000/retry
 ```
+
+### Eagle thumbnail previews
+
+`GET /api/v1/catalog/files/:id/thumbnail` returns a raster preview for a persistent file record with a linked/imported Eagle destination. It uses the same remote authentication as other API routes. The backend checks the recorded library and item through Eagle API, then reads only the API-returned path within that item directory. It never scans Eagle storage or substitutes an original video for a thumbnail.
+
+Successful previews are cached under `$base_dir/cache/eagle-thumbnails` (at most 256 MiB / 4096 entries; oldest entries evicted). Cached previews remain available without Eagle and after task/local-file deletion while the file record remains. PNG, JPEG, and GIF previews up to 8 MiB / 40 million pixels are supported. Two bounded workers and an eight-second response deadline prevent stalled storage from accumulating unbounded reads.
+
+Responses: 200 image, 304 unchanged, 404 no linked file, 403 with `thumbnail_access_denied` when the OS blocks the file, 503 unavailable library/image, or 504 storage timeout. No raw storage paths are exposed in errors.
