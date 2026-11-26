@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -115,6 +116,19 @@ func TestEagleThumbnailCacheSurvivesOfflineAndTaskDeletion(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, 304, w.Code)
 }
+func TestEagleThumbnailServesWebPNamedPNG(t *testing.T) {
+	// Eagle stores <name>_thumbnail.png previews as WebP (1x1 lossless here).
+	webp, err := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+	require.NoError(t, err)
+	h, r, id, path, _ := thumbnailFixture(t)
+	require.NoError(t, os.WriteFile(path, webp, 0600))
+	eagleThumbnailServer(t, h, libraryOf(path), false)
+	w := thumbnailRequest(r, id)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Equal(t, webp, w.Body.Bytes())
+	require.Equal(t, "image/webp", w.Header().Get("Content-Type"))
+}
+
 func TestEagleThumbnailFallsBackToOriginalImage(t *testing.T) {
 	h, r, id, path, want := thumbnailFixture(t)
 	// Eagle makes no _thumbnail.png for some small images; v1 item/thumbnail

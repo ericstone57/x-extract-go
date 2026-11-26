@@ -23,6 +23,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
+	"go.uber.org/zap"
+	// Eagle writes its <name>_thumbnail.png previews as WebP despite the extension.
+	_ "golang.org/x/image/webp"
 )
 
 const thumbnailLimit = 8 << 20
@@ -39,12 +42,20 @@ type ThumbnailHandler struct {
 	cacheDir string
 	slots    chan struct{}
 	cacheMu  sync.Mutex
+	logger   *zap.Logger
 }
 
 // NewThumbnailHandler serves cached or Eagle-provided thumbnails. api may be
 // nil, in which case only cached thumbnails are served.
 func NewThumbnailHandler(repo domain.CatalogRepository, api *eagle.Client, cacheDir string) *ThumbnailHandler {
-	return &ThumbnailHandler{repo: repo, api: api, cacheDir: cacheDir, slots: make(chan struct{}, 2)}
+	return &ThumbnailHandler{repo: repo, api: api, cacheDir: cacheDir, slots: make(chan struct{}, 2), logger: zap.NewNop()}
+}
+
+// SetLogger records why previews fail. Clients only see a generic message.
+func (h *ThumbnailHandler) SetLogger(logger *zap.Logger) {
+	if logger != nil {
+		h.logger = logger
+	}
 }
 
 func (h *ThumbnailHandler) Thumbnail(c *gin.Context) {
@@ -109,6 +120,7 @@ func (h *ThumbnailHandler) Thumbnail(c *gin.Context) {
 	select {
 	case r := <-done:
 		if r.err != nil {
+			h.logger.Error("eagle thumbnail unavailable", zap.String("file_id", c.Param("id")), zap.Error(r.err))
 			c.Header("Cache-Control", "no-store")
 			if errors.Is(r.err, os.ErrPermission) {
 				c.JSON(http.StatusForbidden, gin.H{"code": "thumbnail_access_denied", "error": "macOS blocked access to the Eagle thumbnail. Allow the download service to read the library's volume, then retry."})
@@ -119,6 +131,7 @@ func (h *ThumbnailHandler) Thumbnail(c *gin.Context) {
 		}
 		h.respond(c, r.data)
 	case <-ctx.Done():
+		h.logger.Error("eagle thumbnail timed out", zap.String("file_id", c.Param("id")))
 		c.Header("Cache-Control", "no-store")
 		c.Status(http.StatusGatewayTimeout)
 	}

@@ -112,6 +112,7 @@ func SetupRouterWithConfig(
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
 		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 5 * time.Second}), filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
+		thumbnailHandler.SetLogger(logAdapter.GetSingleLogger())
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
