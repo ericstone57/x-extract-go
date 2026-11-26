@@ -5,16 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
@@ -32,6 +31,8 @@ type TelegramBotController struct {
 	logger       *zap.Logger
 	client       *http.Client
 	allowedChats map[int64]bool
+	panels       sync.Map // chat ID -> serialized control-message state
+	uploadSlot   chan struct{}
 	offset       int64
 }
 
@@ -66,6 +67,7 @@ func NewTelegramBotController(
 		logger:       logger,
 		client:       &http.Client{Timeout: 5 * time.Minute},
 		allowedChats: allowedChats,
+		uploadSlot:   make(chan struct{}, 1),
 	}, nil
 }
 
@@ -134,124 +136,72 @@ func (b *TelegramBotController) handleUpdate(ctx context.Context, update telegra
 }
 
 func (b *TelegramBotController) handleMessage(ctx context.Context, message telegramMessage) error {
-	chatID := message.Chat.ID
-	if !b.allowedChats[chatID] {
-		b.logger.Warn("Ignoring Telegram command from unauthorized chat", zap.Int64("chat_id", chatID))
+	if !b.allowedChats[message.Chat.ID] {
 		return nil
 	}
-
-	text := strings.TrimSpace(message.Text)
-	if text == "" {
-		text = strings.TrimSpace(message.Caption)
-	}
-	if text == "" {
-		return b.sendMessage(ctx, chatID, "Send or forward a message that contains a link.")
-	}
-
+	ctx = context.WithValue(ctx, botReplyContextKey{}, &botReplyRequest{messageID: message.MessageID})
+	text := strings.TrimSpace(firstNonEmpty(message.Text, message.Caption))
 	if strings.HasPrefix(text, "/") {
-		return b.handleCommand(ctx, chatID, text)
+		return b.handleCommand(ctx, message.Chat.ID, text)
 	}
-
-	return b.addLinks(ctx, chatID, extractMessageURLs(message))
+	if lower := strings.ToLower(text); strings.HasPrefix(lower, "find ") || strings.HasPrefix(lower, "search ") {
+		return b.handleNaturalInput(ctx, message.Chat.ID, text)
+	}
+	if urls := extractMessageURLs(message); len(urls) > 0 {
+		return b.addLinks(ctx, message.Chat.ID, urls)
+	}
+	return b.handleNaturalInput(ctx, message.Chat.ID, text)
 }
-
 func (b *TelegramBotController) handleCommand(ctx context.Context, chatID int64, text string) error {
+	if !b.allowedChats[chatID] {
+		return nil
+	}
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return nil
 	}
-	command := strings.SplitN(fields[0], "@", 2)[0]
+	command := strings.ToLower(strings.SplitN(fields[0], "@", 2)[0])
 	args := fields[1:]
-
+	query := strings.Join(args, " ")
 	switch command {
 	case "/start", "/help":
-		return b.sendMessage(ctx, chatID, helpMessage())
+		return b.showPanel(ctx, chatID, botPanelState{View: "help"})
 	case "/add", "/link", "/crawl":
-		if len(args) == 0 {
-			return b.sendMessage(ctx, chatID, "Usage: /add <url>")
-		}
-		return b.addLinksFromText(ctx, chatID, strings.Join(args, " "))
-	case "/status":
+		return b.addLinksFromText(ctx, chatID, query)
+	case "/tasks", "/status":
 		if len(args) > 0 {
-			return b.sendDownloadStatus(ctx, chatID, args[0])
+			if d, e := b.queueMgr.GetDownload(args[0]); e == nil && d != nil {
+				return b.sendDownloadStatus(ctx, chatID, d.ID)
+			}
 		}
-		return b.sendQueueStatus(ctx, chatID)
+		return b.showPanel(ctx, chatID, botPanelState{View: "tasks", Search: query})
+	case "/active":
+		return b.showPanel(ctx, chatID, botPanelState{View: "tasks", Filter: "active"})
+	case "/search":
+		return b.showPanel(ctx, chatID, botPanelState{View: "tasks", Search: query})
 	case "/files":
-		if len(args) == 0 {
-			return b.sendMessage(ctx, chatID, "Usage: /files <download_id>")
+		if len(args) > 0 {
+			if d, e := b.queueMgr.GetDownload(args[0]); e == nil && d != nil {
+				return b.sendFileList(ctx, chatID, d.ID)
+			}
 		}
-		return b.sendFileList(ctx, chatID, args[0])
+		return b.showPanel(ctx, chatID, botPanelState{View: "files", Search: query})
 	case "/send":
 		if len(args) == 0 {
-			return b.sendMessage(ctx, chatID, "Usage: /send <download_id> [file_id ...]")
+			return b.showPanel(ctx, chatID, botPanelState{View: "files", Notice: "Choose a task, then Check available files to send it here."})
 		}
 		return b.sendFiles(ctx, chatID, args[0], args[1:])
-	case "/cancel":
+	case "/cancel", "/retry":
 		if len(args) == 0 {
-			return b.sendMessage(ctx, chatID, "Usage: /cancel <download_id>")
+			return b.showPanel(ctx, chatID, botPanelState{View: "tasks", Filter: "active", Notice: "Choose a task to see its actions."})
 		}
-		if err := b.downloadMgr.CancelDownload(args[0]); err != nil {
-			return b.sendMessage(ctx, chatID, fmt.Sprintf("Cancel failed: %v", err))
-		}
-		return b.sendMessage(ctx, chatID, fmt.Sprintf("Cancelled %s", args[0]))
-	case "/retry":
-		if len(args) == 0 {
-			return b.sendMessage(ctx, chatID, "Usage: /retry <download_id>")
-		}
-		if err := b.downloadMgr.RetryDownload(ctx, args[0]); err != nil {
-			return b.sendMessage(ctx, chatID, fmt.Sprintf("Retry failed: %v", err))
-		}
-		return b.sendMessage(ctx, chatID, fmt.Sprintf("Queued %s for retry", args[0]))
+		return b.changeTask(ctx, chatID, args[0], strings.TrimPrefix(command, "/"))
 	default:
-		return b.sendMessage(ctx, chatID, "Unknown command. Use /help.")
+		return b.handleNaturalInput(ctx, chatID, text)
 	}
 }
-
 func (b *TelegramBotController) handleCallbackQuery(ctx context.Context, callback telegramCallbackQuery) error {
-	if callback.Message == nil {
-		return b.answerCallbackQuery(ctx, callback.ID, "Message is no longer available.", true)
-	}
-
-	chatID := callback.Message.Chat.ID
-	if !b.allowedChats[chatID] {
-		b.logger.Warn("Ignoring Telegram callback from unauthorized chat", zap.Int64("chat_id", chatID))
-		return b.answerCallbackQuery(ctx, callback.ID, "Unauthorized chat.", true)
-	}
-
-	parts := strings.Split(callback.Data, ":")
-	if len(parts) == 0 {
-		return b.answerCallbackQuery(ctx, callback.ID, "Unknown action.", false)
-	}
-
-	switch parts[0] {
-	case "list":
-		if err := b.answerCallbackQuery(ctx, callback.ID, "Refreshing tasks.", false); err != nil {
-			return err
-		}
-		return b.sendQueueStatus(ctx, chatID)
-	case "task":
-		if len(parts) != 2 {
-			return b.answerCallbackQuery(ctx, callback.ID, "Unknown task action.", false)
-		}
-		if err := b.answerCallbackQuery(ctx, callback.ID, "Opening task details.", false); err != nil {
-			return err
-		}
-		return b.sendDownloadStatus(ctx, chatID, parts[1])
-	case "send":
-		if len(parts) != 3 {
-			return b.answerCallbackQuery(ctx, callback.ID, "Unknown file action.", false)
-		}
-		if err := b.answerCallbackQuery(ctx, callback.ID, "Sending file.", false); err != nil {
-			return err
-		}
-		fileIDs := []string{parts[2]}
-		if parts[2] == "all" {
-			fileIDs = nil
-		}
-		return b.sendFiles(ctx, chatID, parts[1], fileIDs)
-	default:
-		return b.answerCallbackQuery(ctx, callback.ID, "Unknown action.", false)
-	}
+	return b.handlePanelCallback(ctx, callback)
 }
 
 func (b *TelegramBotController) addLinksFromText(ctx context.Context, chatID int64, text string) error {
@@ -261,122 +211,49 @@ func (b *TelegramBotController) addLinksFromText(ctx context.Context, chatID int
 
 func (b *TelegramBotController) addLinks(ctx context.Context, chatID int64, urls []string) error {
 	if len(urls) == 0 {
-		return b.sendMessage(ctx, chatID, "No URL found. Forward a post or use /add <url>.")
+		return b.showPanel(ctx, chatID, botPanelState{View: "help", Notice: "Paste or forward a post link to download it."})
 	}
-
-	var replies []string
+	if len(urls) > 20 {
+		return b.showPanel(ctx, chatID, botPanelState{View: "help", Notice: "Please send up to 20 links at a time. Nothing was added."})
+	}
+	state := botPanelState{View: "batch"}
 	for _, rawURL := range urls {
 		platform := domain.DetectPlatform(rawURL)
 		if platform == "" {
-			replies = append(replies, fmt.Sprintf("Unsupported URL: %s", rawURL))
+			state.Notice += "Unsupported link: " + truncateText(rawURL, 120) + "\n"
 			continue
 		}
 		mode := domain.ModeDefault
 		if platform == domain.PlatformTelegram {
 			mode = domain.ModeGroup
 		}
-
-		download, err := b.queueMgr.AddDownload(rawURL, platform, mode, "")
+		d, err := b.queueMgr.AddDownload(rawURL, platform, mode, "")
 		if err != nil {
-			replies = append(replies, fmt.Sprintf("Failed: %s\n%v", rawURL, err))
+			state.Notice += "Could not add link: " + truncateText(err.Error(), 160) + "\n"
 			continue
 		}
-		replies = append(replies, fmt.Sprintf("Queued %s\n%s\nPlatform: %s\nStatus: %s", download.ID, download.URL, download.Platform, download.Status))
+		state.IDs = append(state.IDs, d.ID)
 	}
-
-	return b.sendMessage(ctx, chatID, strings.Join(replies, "\n\n"))
+	if len(state.IDs) == 1 {
+		state.View = "task"
+		state.TaskID = state.IDs[0]
+	}
+	return b.showPanel(ctx, chatID, state)
 }
-
 func (b *TelegramBotController) sendQueueStatus(ctx context.Context, chatID int64) error {
-	stats, err := b.queueMgr.GetStats()
-	if err != nil {
-		return b.sendMessage(ctx, chatID, fmt.Sprintf("Status failed: %v", err))
-	}
-	if stats == nil {
-		stats = &domain.DownloadStats{}
-	}
-
-	downloads, err := b.queueMgr.ListDownloads(map[string]interface{}{})
-	if err != nil {
-		return b.sendMessage(ctx, chatID, fmt.Sprintf("List failed: %v", err))
-	}
-
-	sort.Slice(downloads, func(i, j int) bool {
-		return downloads[i].CreatedAt.After(downloads[j].CreatedAt)
-	})
-
-	lines := []string{
-		fmt.Sprintf("Queue: total %d, queued %d, running %d, done %d, failed %d, cancelled %d",
-			stats.Total, stats.Queued, stats.Processing, stats.Completed, stats.Failed, stats.Cancelled),
-	}
-
-	limit := min(len(downloads), 8)
-	for _, download := range downloads[:limit] {
-		lines = append(lines, formatDownloadLine(download))
-	}
-	if len(downloads) > limit {
-		lines = append(lines, fmt.Sprintf("...and %d more", len(downloads)-limit))
-	}
-	return b.sendHTMLMessageWithMarkup(ctx, chatID, strings.Join(lines, "\n\n"), taskListKeyboard(downloads[:limit]))
+	return b.showPanel(ctx, chatID, botPanelState{View: "tasks"})
 }
-
 func (b *TelegramBotController) sendDownloadStatus(ctx context.Context, chatID int64, id string) error {
-	download, err := b.queueMgr.GetDownload(id)
-	if err != nil || download == nil {
-		return b.sendMessage(ctx, chatID, "Download not found.")
-	}
-
-	files, filesErr := b.downloadFiles(download)
-	text := formatDownloadDetail(download)
-	if filesErr != nil {
-		text += "\n\n<b>Files</b>\n" + html.EscapeString(filesErr.Error())
-	} else if len(files) > 0 {
-		text += "\n\n" + formatFileList(files)
-	} else {
-		text += "\n\n<b>Files</b>\nNot available yet"
-	}
-	return b.sendHTMLMessageWithMarkup(ctx, chatID, text, downloadDetailKeyboard(download, files))
+	return b.showPanel(ctx, chatID, botPanelState{View: "task", TaskID: id})
 }
-
 func (b *TelegramBotController) sendFileList(ctx context.Context, chatID int64, id string) error {
-	download, files, err := b.completedFiles(id)
-	if err != nil {
-		return b.sendMessage(ctx, chatID, err.Error())
-	}
-
-	lines := []string{fmt.Sprintf("Files for %s:", download.ID)}
-	for _, file := range files {
-		lines = append(lines, fmt.Sprintf("%s. %s (%s)", file.ID, file.Name, formatBytes(file.Size)))
-	}
-	lines = append(lines, fmt.Sprintf("Use /send %s to receive all files, or /send %s 0 1", download.ID, download.ID))
-	return b.sendMessageWithMarkup(ctx, chatID, strings.Join(lines, "\n"), fileListKeyboard(download.ID, files))
+	return b.showPanel(ctx, chatID, botPanelState{View: "files", TaskID: id})
+}
+func (b *TelegramBotController) sendFiles(ctx context.Context, chatID int64, id string, ids []string) error {
+	return b.deliverFiles(ctx, chatID, id, ids, "")
 }
 
-func (b *TelegramBotController) sendFiles(ctx context.Context, chatID int64, id string, fileIDs []string) error {
-	download, files, err := b.completedFiles(id)
-	if err != nil {
-		return b.sendMessage(ctx, chatID, err.Error())
-	}
-
-	selected := selectDownloadFiles(files, fileIDs)
-	if len(selected) == 0 {
-		return b.sendMessage(ctx, chatID, "No matching files.")
-	}
-
-	sent := 0
-	for _, file := range selected {
-		if b.config.SendMaxFileSize > 0 && file.Size > b.config.SendMaxFileSize {
-			return b.sendMessage(ctx, chatID, fmt.Sprintf("Skipped %s: file is larger than send_max_file_size.", file.Name))
-		}
-		if err := b.sendDocument(ctx, chatID, file); err != nil {
-			return b.sendMessage(ctx, chatID, fmt.Sprintf("Send failed after %d files: %v", sent, err))
-		}
-		sent++
-	}
-	return b.sendMessage(ctx, chatID, fmt.Sprintf("Sent %d file(s) for %s.", sent, download.ID))
-}
-
-func (b *TelegramBotController) completedFiles(id string) (*domain.Download, []domain.DownloadFile, error) {
+func (b *TelegramBotController) completedFiles(ctx context.Context, id string) (*domain.Download, []domain.DownloadFile, error) {
 	download, err := b.queueMgr.GetDownload(id)
 	if err != nil || download == nil {
 		return nil, nil, fmt.Errorf("download not found")
@@ -384,7 +261,7 @@ func (b *TelegramBotController) completedFiles(id string) (*domain.Download, []d
 	if download.Status != domain.StatusCompleted {
 		return nil, nil, fmt.Errorf("download %s is %s, not completed", download.ID, download.Status)
 	}
-	files, err := b.downloadFiles(download)
+	files, err := b.downloadFiles(ctx, download)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -394,47 +271,31 @@ func (b *TelegramBotController) completedFiles(id string) (*domain.Download, []d
 	return download, files, nil
 }
 
-func (b *TelegramBotController) downloadFiles(download *domain.Download) ([]domain.DownloadFile, error) {
+func (b *TelegramBotController) downloadFiles(ctx context.Context, download *domain.Download) ([]domain.DownloadFile, error) {
 	if download.Status != domain.StatusCompleted {
 		return nil, nil
 	}
 	if b.fileManifest == nil {
 		return nil, fmt.Errorf("file manifest is not available")
 	}
-	return b.fileManifest.Build(download)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return b.fileManifest.BuildContext(ctx, download)
 }
 
+// Refresh only an existing control message; never broadcast task events to all chats.
 func (b *TelegramBotController) notifyStatusChanges(ctx context.Context) {
-	lastStatus := make(map[string]domain.DownloadStatus)
-	if downloads, err := b.queueMgr.ListDownloads(map[string]interface{}{}); err == nil {
-		for _, download := range downloads {
-			lastStatus[download.ID] = download.Status
-		}
-	}
-
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-
-		downloads, err := b.queueMgr.ListDownloads(map[string]interface{}{})
-		if err != nil {
-			b.logger.Warn("Telegram status notifier list failed", zap.Error(err))
-			continue
-		}
-		for _, download := range downloads {
-			previous, ok := lastStatus[download.ID]
-			lastStatus[download.ID] = download.Status
-			if !ok || previous == download.Status || !shouldNotifyStatus(download.Status) {
-				continue
-			}
-			for chatID := range b.allowedChats {
-				_ = b.sendMessage(ctx, chatID, formatStatusNotification(download))
+		for chatID := range b.allowedChats {
+			if err := b.refreshPanel(ctx, chatID); err != nil {
+				b.logger.Debug("Telegram panel refresh failed", zap.Error(err))
 			}
 		}
 	}
@@ -474,39 +335,6 @@ func (b *TelegramBotController) getUpdates(ctx context.Context) ([]telegramUpdat
 	return response.Result, nil
 }
 
-func (b *TelegramBotController) sendMessage(ctx context.Context, chatID int64, text string) error {
-	return b.sendMessageWithMarkup(ctx, chatID, text, nil)
-}
-
-func (b *TelegramBotController) sendMessageWithMarkup(ctx context.Context, chatID int64, text string, replyMarkup *telegramInlineKeyboardMarkup) error {
-	return b.sendMessageWithOptions(ctx, chatID, text, replyMarkup, "")
-}
-
-func (b *TelegramBotController) sendHTMLMessageWithMarkup(ctx context.Context, chatID int64, text string, replyMarkup *telegramInlineKeyboardMarkup) error {
-	return b.sendMessageWithOptions(ctx, chatID, text, replyMarkup, "HTML")
-}
-
-func (b *TelegramBotController) sendMessageWithOptions(ctx context.Context, chatID int64, text string, replyMarkup *telegramInlineKeyboardMarkup, parseMode string) error {
-	payload := map[string]interface{}{
-		"chat_id": chatID,
-		"text":    truncateTelegramMessage(text),
-	}
-	if parseMode != "" {
-		payload["parse_mode"] = parseMode
-	}
-	if replyMarkup != nil && len(replyMarkup.InlineKeyboard) > 0 {
-		payload["reply_markup"] = replyMarkup
-	}
-	data, _ := json.Marshal(payload)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("sendMessage"), bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	return b.doTelegramRequest(req)
-}
-
 func (b *TelegramBotController) answerCallbackQuery(ctx context.Context, callbackID string, text string, showAlert bool) error {
 	payload := map[string]interface{}{
 		"callback_query_id": callbackID,
@@ -537,60 +365,84 @@ func (b *TelegramBotController) setBotCommands(ctx context.Context) error {
 	return b.doTelegramRequest(req)
 }
 
+// sendDocument bounds both network and mounted-volume access. A stalled worker
+// retains its slot until it exits; later requests cannot create more stuck reads.
 func (b *TelegramBotController) sendDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
-	pr, pw := io.Pipe()
-	writer := multipart.NewWriter(pw)
-	errChan := make(chan error, 1)
-
-	go func() {
-		defer close(errChan)
-		defer pw.Close()
-		defer writer.Close()
-
-		if err := writer.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
-			errChan <- err
-			return
-		}
-		if err := writer.WriteField("caption", file.Name); err != nil {
-			errChan <- err
-			return
-		}
-
-		part, err := writer.CreateFormFile("document", file.Name)
-		if err != nil {
-			errChan <- err
-			return
-		}
-
-		input, err := os.Open(file.Path)
-		if err != nil {
-			errChan <- err
-			return
-		}
-		defer input.Close()
-
-		if _, err := io.Copy(part, input); err != nil {
-			errChan <- err
-			return
-		}
-	}()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("sendDocument"), pr)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	select {
+	case b.uploadSlot <- struct{}{}:
+	default:
+		return &botDeliveryError{Reason: "A previous file transfer is still waiting for storage. Check the Eagle drive and try again.", Certain: true}
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	done := make(chan error, 1)
+	go func() {
+		// Cancellation while opening an offline volume must never start a late upload.
+		err := b.uploadDocument(ctx, chatID, file)
+		<-b.uploadSlot
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return &botDeliveryError{Reason: "File delivery timed out. Check the Eagle drive and network connection."}
+	}
+}
 
+func (b *TelegramBotController) uploadDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
+	input, err := os.Open(file.Path)
+	if err != nil {
+		return &botDeliveryError{Reason: "The original file could not be opened. Check that the Eagle drive is connected and readable.", Certain: true}
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size || !info.ModTime().Equal(file.ModifiedAt) {
+		return &botDeliveryError{Reason: "The file changed or is unreadable. Check available files again.", Certain: true}
+	}
+	if err := ctx.Err(); err != nil {
+		return &botDeliveryError{Reason: "File access timed out. Check the Eagle drive.", Certain: true}
+	}
+
+	// Buffer only multipart headers, not the media. A known Content-Length also
+	// avoids chunked uploads being rejected by proxies or the Telegram endpoint.
+	var header bytes.Buffer
+	writer := multipart.NewWriter(&header)
+	_ = writer.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	p := b.panel(chatID)
+	p.mu.Lock()
+	controlID := p.record.MessageID
+	p.mu.Unlock()
+	if controlID != 0 {
+		reply, _ := json.Marshal(map[string]interface{}{"message_id": controlID, "allow_sending_without_reply": true})
+		_ = writer.WriteField("reply_parameters", string(reply))
+	}
+	_ = writer.WriteField("caption", truncateText(file.Name, 250))
+	if _, err := writer.CreateFormFile("document", file.Name); err != nil {
+		return &botDeliveryError{Reason: "The file upload could not be prepared.", Certain: true}
+	}
+	prefix := append([]byte(nil), header.Bytes()...)
+	header.Reset()
+	_ = writer.Close()
+	suffix := header.Bytes()
+	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(input, info.Size()), bytes.NewReader(suffix))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("sendDocument"), body)
+	if err != nil {
+		return &botDeliveryError{Reason: "The file upload could not be prepared.", Certain: true}
+	}
+	req.ContentLength = int64(len(prefix)+len(suffix)) + info.Size()
+	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return err
+		// net/url errors embed the bot-token URL. Never return or log them raw.
+		return &botDeliveryError{Reason: "The connection to Telegram failed or file reading stopped. Check the network and Eagle drive."}
 	}
 	defer resp.Body.Close()
-
-	if writeErr := <-errChan; writeErr != nil {
-		return writeErr
+	err = parseTelegramDeliveryResponse(resp)
+	if failure, ok := err.(*botDeliveryError); ok && b.config.TelegramBotToken != "" {
+		failure.Reason = strings.ReplaceAll(failure.Reason, b.config.TelegramBotToken, "[redacted]")
 	}
-	return parseTelegramResponse(resp)
+	return err
 }
 
 func (b *TelegramBotController) doTelegramRequest(req *http.Request) error {
@@ -743,182 +595,6 @@ func selectDownloadFiles(files []domain.DownloadFile, ids []string) []domain.Dow
 	return selected
 }
 
-func shouldNotifyStatus(status domain.DownloadStatus) bool {
-	return status == domain.StatusCompleted ||
-		status == domain.StatusFailed ||
-		status == domain.StatusCancelled
-}
-
-func formatStatusNotification(download *domain.Download) string {
-	summary := newTelegramTaskSummary(download)
-	lines := []string{
-		fmt.Sprintf("%s %s %s", statusEmoji(download.Status), download.ID, statusNotificationVerb(download.Status)),
-		fmt.Sprintf("Task: %s", truncateText(summary.Name, 120)),
-	}
-	if summary.Account != "" {
-		lines = append(lines, fmt.Sprintf("Account: %s", summary.Account))
-	}
-	lines = append(lines, fmt.Sprintf("Link: %s", download.URL))
-	if summary.Description != "" && summary.Description != summary.Name {
-		lines = append(lines, fmt.Sprintf("Post content: %s", truncateText(summary.Description, 240)))
-	}
-
-	switch download.Status {
-	case domain.StatusCompleted:
-		lines = append(lines, fmt.Sprintf("Use /files %s or /send %s", download.ID, download.ID))
-	case domain.StatusFailed:
-		if download.ErrorMessage != "" {
-			lines = append(lines, fmt.Sprintf("Error: %s", download.ErrorMessage))
-		}
-	case domain.StatusCancelled:
-		// No extra action needed.
-	default:
-		return formatDownloadLine(download)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func statusNotificationVerb(status domain.DownloadStatus) string {
-	switch status {
-	case domain.StatusCompleted:
-		return "completed"
-	case domain.StatusFailed:
-		return "failed"
-	case domain.StatusCancelled:
-		return "cancelled"
-	default:
-		return string(status)
-	}
-}
-
-func formatDownloadLine(download *domain.Download) string {
-	summary := newTelegramTaskSummary(download)
-	lines := []string{
-		fmt.Sprintf("%s <b>%s</b> <code>%s</code>", statusEmoji(download.Status), html.EscapeString(statusLabel(download.Status)), html.EscapeString(download.ID)),
-		fmt.Sprintf("<b>%s</b>", html.EscapeString(truncateText(summary.Name, 80))),
-		fmt.Sprintf("Link: %s", formatTelegramLink(download.URL)),
-	}
-	if summary.Account != "" {
-		lines = append(lines, fmt.Sprintf("Account: %s", html.EscapeString(summary.Account)))
-	}
-	lines = append(lines, fmt.Sprintf("Added: %s", html.EscapeString(formatTelegramTime(download.CreatedAt))))
-	if download.CompletedAt != nil {
-		lines = append(lines, fmt.Sprintf("Completed: %s", html.EscapeString(formatTelegramTime(*download.CompletedAt))))
-	}
-	if download.ErrorMessage != "" {
-		lines = append(lines, fmt.Sprintf("Error: %s", html.EscapeString(truncateText(download.ErrorMessage, 120))))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func formatDownloadDetail(download *domain.Download) string {
-	summary := newTelegramTaskSummary(download)
-	lines := []string{
-		fmt.Sprintf("%s <b>%s</b>", statusEmoji(download.Status), html.EscapeString(statusLabel(download.Status))),
-		fmt.Sprintf("ID: <code>%s</code>", html.EscapeString(download.ID)),
-		fmt.Sprintf("Task: <b>%s</b>", html.EscapeString(summary.Name)),
-		fmt.Sprintf("Link: %s", formatTelegramLink(download.URL)),
-		fmt.Sprintf("Platform: %s", html.EscapeString(platformLabel(download.Platform))),
-		fmt.Sprintf("Added: %s", html.EscapeString(formatTelegramTime(download.CreatedAt))),
-	}
-	if summary.Account != "" {
-		lines = append(lines, fmt.Sprintf("Account: %s", html.EscapeString(summary.Account)))
-	}
-	if download.CompletedAt != nil {
-		lines = append(lines, fmt.Sprintf("Completed: %s", html.EscapeString(formatTelegramTime(*download.CompletedAt))))
-	}
-	if summary.Description != "" && summary.Description != summary.Name {
-		lines = append(lines, fmt.Sprintf("\n<b>Post content</b>\n%s", html.EscapeString(truncateText(summary.Description, 600))))
-	}
-	if download.ErrorMessage != "" {
-		lines = append(lines, fmt.Sprintf("\n<b>Error</b>\n%s", html.EscapeString(download.ErrorMessage)))
-	}
-	if download.FilePath != "" {
-		lines = append(lines, fmt.Sprintf("File: <code>%s</code>", html.EscapeString(download.FilePath)))
-	}
-	if download.Status == domain.StatusCompleted {
-		lines = append(lines, fmt.Sprintf("Use /files %s or /send %s", html.EscapeString(download.ID), html.EscapeString(download.ID)))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func formatFileList(files []domain.DownloadFile) string {
-	lines := []string{"<b>Files</b>"}
-	for _, file := range files {
-		lines = append(lines, fmt.Sprintf("%s. %s (%s)", html.EscapeString(file.ID), html.EscapeString(file.Name), formatBytes(file.Size)))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func taskListKeyboard(downloads []*domain.Download) *telegramInlineKeyboardMarkup {
-	keyboard := make([][]telegramInlineKeyboardButton, 0, len(downloads)+1)
-	for i, download := range downloads {
-		keyboard = append(keyboard, []telegramInlineKeyboardButton{{
-			Text:         fmt.Sprintf("%d. %s %s", i+1, statusEmoji(download.Status), taskButtonTitle(download)),
-			CallbackData: "task:" + download.ID,
-		}})
-	}
-	keyboard = append(keyboard, []telegramInlineKeyboardButton{{
-		Text:         "Refresh",
-		CallbackData: "list",
-	}})
-	return &telegramInlineKeyboardMarkup{InlineKeyboard: keyboard}
-}
-
-func downloadDetailKeyboard(download *domain.Download, files []domain.DownloadFile) *telegramInlineKeyboardMarkup {
-	if len(files) == 0 {
-		return &telegramInlineKeyboardMarkup{InlineKeyboard: [][]telegramInlineKeyboardButton{{
-			{Text: "Refresh tasks", CallbackData: "list"},
-		}}}
-	}
-	return fileListKeyboard(download.ID, files)
-}
-
-func fileListKeyboard(downloadID string, files []domain.DownloadFile) *telegramInlineKeyboardMarkup {
-	keyboard := make([][]telegramInlineKeyboardButton, 0, len(files)+2)
-	if len(files) > 1 {
-		keyboard = append(keyboard, []telegramInlineKeyboardButton{{
-			Text:         "Send all files",
-			CallbackData: fmt.Sprintf("send:%s:all", downloadID),
-		}})
-	}
-	for _, file := range files {
-		keyboard = append(keyboard, []telegramInlineKeyboardButton{{
-			Text:         fmt.Sprintf("Send %s (%s)", truncateButtonText(file.Name, 38), formatBytes(file.Size)),
-			CallbackData: fmt.Sprintf("send:%s:%s", downloadID, file.ID),
-		}})
-	}
-	keyboard = append(keyboard, []telegramInlineKeyboardButton{{
-		Text:         "Back to tasks",
-		CallbackData: "list",
-	}})
-	return &telegramInlineKeyboardMarkup{InlineKeyboard: keyboard}
-}
-
-func newTelegramTaskSummary(download *domain.Download) telegramTaskSummary {
-	metadata := parseDownloadMetadata(download.Metadata)
-	account := firstNonEmpty(metadata.Uploader, metadata.UploaderID, accountFromURL(metadata.WebpageURL), accountFromURL(metadata.URL), accountFromURL(download.URL))
-	description := strings.TrimSpace(metadata.Description)
-	name := taskNameFromAccountAndPost(account, description)
-	if name == "" {
-		name = firstNonEmpty(metadata.Title, fallbackTaskName(download))
-	}
-	return telegramTaskSummary{
-		Name:        strings.TrimSpace(name),
-		Description: description,
-		Account:     strings.TrimSpace(account),
-	}
-}
-
-func taskNameFromAccountAndPost(account string, postText string) string {
-	account = strings.TrimSpace(account)
-	postText = strings.TrimSpace(postText)
-	if account == "" || postText == "" {
-		return firstNonEmpty(postText, account)
-	}
-	return account + " - " + postText
-}
-
 func accountFromURL(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Host == "" {
@@ -948,13 +624,6 @@ func parseDownloadMetadata(raw string) telegramDownloadMetadata {
 	return metadata
 }
 
-func fallbackTaskName(download *domain.Download) string {
-	if download.Platform != "" {
-		return fmt.Sprintf("%s task", platformLabel(download.Platform))
-	}
-	return "Download task"
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
@@ -962,11 +631,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func taskButtonTitle(download *domain.Download) string {
-	summary := newTelegramTaskSummary(download)
-	return truncateButtonText(fmt.Sprintf("%s · %s", download.ID, summary.Name), 42)
 }
 
 func statusEmoji(status domain.DownloadStatus) string {
@@ -989,7 +653,7 @@ func statusEmoji(status domain.DownloadStatus) string {
 func statusLabel(status domain.DownloadStatus) string {
 	switch status {
 	case domain.StatusQueued:
-		return "Pending"
+		return "Queued"
 	case domain.StatusProcessing:
 		return "Downloading"
 	case domain.StatusCompleted:
@@ -1018,22 +682,6 @@ func platformLabel(platform domain.Platform) string {
 	default:
 		return string(platform)
 	}
-}
-
-func formatTelegramLink(rawURL string) string {
-	return fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(rawURL), html.EscapeString(shortURL(rawURL, 42)))
-}
-
-func shortURL(rawURL string, maxRunes int) string {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Host == "" {
-		return truncateText(rawURL, maxRunes)
-	}
-	display := parsed.Host + parsed.EscapedPath()
-	if display == parsed.Host {
-		display = rawURL
-	}
-	return truncateText(display, maxRunes)
 }
 
 func formatTelegramTime(t time.Time) string {
@@ -1072,34 +720,16 @@ func truncateText(text string, maxRunes int) string {
 	return string(runes[:maxRunes-3]) + "..."
 }
 
-func helpMessage() string {
-	return strings.Join([]string{
-		"X-Extract remote bot",
-		"",
-		"Forward a social post or send a link to queue it. /add is optional.",
-		"",
-		"/add <url> - queue a link explicitly",
-		"/crawl <account_url> - queue an account/timeline URL",
-		"/status - show queue status",
-		"/status <id> - show one task",
-		"/files <id> - list downloaded files",
-		"/send <id> [file_id ...] - send files here",
-		"/cancel <id> - cancel a task",
-		"/retry <id> - retry a failed/cancelled task",
-	}, "\n")
-}
-
 func botCommands() []telegramBotCommand {
 	return []telegramBotCommand{
-		{Command: "start", Description: "Show help"},
-		{Command: "help", Description: "Show help"},
-		{Command: "status", Description: "Show task list"},
-		{Command: "add", Description: "Queue a link"},
-		{Command: "crawl", Description: "Queue an account or timeline URL"},
-		{Command: "files", Description: "List downloaded files for a task"},
-		{Command: "send", Description: "Send downloaded files"},
-		{Command: "cancel", Description: "Cancel a task"},
-		{Command: "retry", Description: "Retry a failed task"},
+		{Command: "tasks", Description: "Browse and search download history"},
+		{Command: "active", Description: "See active downloads"},
+		{Command: "files", Description: "Find saved files and their locations"},
+		{Command: "search", Description: "Search by caption, source link or task ID"},
+		{Command: "add", Description: "Download a post or account link"},
+		{Command: "status", Description: "Open a task by ID"},
+		{Command: "send", Description: "Send files for a task"},
+		{Command: "help", Description: "How to use your download center"},
 	}
 }
 
@@ -1118,14 +748,6 @@ func formatBytes(bytes int64) string {
 		return fmt.Sprintf("%.0f %s", value, units[unit])
 	}
 	return fmt.Sprintf("%.1f %s", value, units[unit])
-}
-
-func truncateTelegramMessage(text string) string {
-	const maxMessageLength = 3900
-	if len(text) <= maxMessageLength {
-		return text
-	}
-	return text[:maxMessageLength] + "\n..."
 }
 
 type telegramUpdatesResponse struct {
@@ -1172,7 +794,8 @@ type telegramInlineKeyboardMarkup struct {
 
 type telegramInlineKeyboardButton struct {
 	Text         string `json:"text"`
-	CallbackData string `json:"callback_data"`
+	CallbackData string `json:"callback_data,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 type telegramBotCommand struct {
@@ -1187,10 +810,4 @@ type telegramDownloadMetadata struct {
 	UploaderID  string `json:"uploader_id"`
 	URL         string `json:"url"`
 	WebpageURL  string `json:"webpage_url"`
-}
-
-type telegramTaskSummary struct {
-	Name        string
-	Description string
-	Account     string
 }

@@ -188,9 +188,12 @@ remote:
 Remote capabilities:
 - Forward a social post/link to the bot to queue a download
 - Use `/add <url>` or `/crawl <account_url>` to queue explicit links
-- Use `/status` or `/status <id>` to check the queue
-- Use `/files <id>` to review completed files
-- Use `/send <id>` to ask the bot to send completed files back to you
+- Use `/tasks` to browse all task history with Previous/Next; `/active` shows work in progress
+- Type a caption or task ID to search, or use `/search <text>`
+- Use `/files` to browse persistent file history and saved locations; `/files <id>` opens one task’s records
+- Open a task → **Check available files** → **Send all files** (or select one); `/send <id>` still works
+- Controls and status updates reuse one message, with no separate completion broadcasts. Delivered documents link back to that message.
+- See [Telegram bot guide](docs/TELEGRAM_BOT.md) for commands and delivery behavior.
 - For Apple Shortcuts that previously posted to Telegram Bot API
   `sendMessage`, post the same form fields to
   `http://localhost:9091/bot<BOT_TOKEN>/sendMessage` so x-extract can queue

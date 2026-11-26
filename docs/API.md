@@ -45,9 +45,12 @@ Supported bot actions:
 Forward a post/link       Queue any URLs found in the message
 /add <url>                Queue a link
 /crawl <account_url>      Queue an account or timeline URL
-/status                   Show queue summary and recent tasks
+/tasks                    Browse all task history with Previous/Next
+/active                   Show active downloads
+/search <text>            Search captions, source URLs, and task IDs
+/status                   Alias for /tasks
 /status <id>              Show one task
-/files <id>               List completed files
+/files [text or task_id]   Browse durable file history
 /send <id> [file_id ...]  Send files back through Telegram
 /cancel <id>              Cancel queued/running task
 /retry <id>               Retry failed/cancelled task

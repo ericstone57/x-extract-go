@@ -136,124 +136,14 @@ func TestTelegramEntitySubstringUsesUTF16Offsets(t *testing.T) {
 	require.Equal(t, "https://x.com/user/status/123", telegramEntitySubstring(text, 3, 29))
 }
 
-func TestTelegramStatusShowsTaskListWithButtons(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
-	calls := recordTelegramAPICalls(bot)
-
-	createdAt := time.Date(2026, 6, 29, 18, 50, 0, 0, time.Local)
-	download := domain.NewDownload("https://x.com/user/status/123", domain.PlatformX, domain.ModeDefault)
-	download.ID = "task1234"
-	download.CreatedAt = createdAt
-	download.Status = domain.StatusProcessing
-	download.Metadata = `{"title":"A clean dashboard-style task","description":"Post text preview","uploader":"fitness_ruby"}`
-	repo.downloads = append(repo.downloads, download)
-
-	err := bot.handleMessage(context.Background(), telegramMessage{
-		Chat: telegramChat{ID: 1234},
-		Text: "/status",
-	})
-
-	require.NoError(t, err)
-	sendMessage := lastTelegramCall(t, *calls, "sendMessage")
-	require.Equal(t, "HTML", sendMessage.Payload["parse_mode"])
-	require.Contains(t, sendMessage.Payload["text"], "🔵 <b>Downloading</b>")
-	require.Contains(t, sendMessage.Payload["text"], "<b>fitness_ruby - Post text preview</b>")
-	require.Contains(t, sendMessage.Payload["text"], "Account: fitness_ruby")
-	require.Contains(t, sendMessage.Payload["text"], "Added: 2026-06-29 18:50")
-	require.Contains(t, sendMessage.Payload["text"], `Link: <a href="https://x.com/user/status/123">x.com/user/status/123</a>`)
-	require.Equal(t, "task:task1234", inlineButtonCallback(t, sendMessage.Payload, 0, 0))
-}
-
-func TestTelegramTaskCallbackShowsFileButtons(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
-	calls := recordTelegramAPICalls(bot)
-
-	filePath := writeTestDownloadFile(t, "clip.mp4")
-	download := domain.NewDownload("https://x.com/user/status/123", domain.PlatformX, domain.ModeDefault)
-	download.ID = "done1234"
-	download.MarkCompleted(filePath)
-	download.Metadata = `{"title":"Downloaded training clip","description":"Longer post body","uploader":"fitness_ruby"}`
-	repo.downloads = append(repo.downloads, download)
-	bot.fileManifest = NewFileManifestService(filepath.Dir(filePath), filepath.Dir(filePath))
-
-	err := bot.handleCallbackQuery(context.Background(), telegramCallbackQuery{
-		ID:      "callback-1",
-		Message: &telegramMessage{Chat: telegramChat{ID: 1234}},
-		Data:    "task:done1234",
-	})
-
-	require.NoError(t, err)
-	require.Equal(t, "answerCallbackQuery", (*calls)[0].Method)
-	sendMessage := lastTelegramCall(t, *calls, "sendMessage")
-	require.Equal(t, "HTML", sendMessage.Payload["parse_mode"])
-	require.Contains(t, sendMessage.Payload["text"], "✅ <b>Completed</b>")
-	require.Contains(t, sendMessage.Payload["text"], "ID: <code>done1234</code>")
-	require.Contains(t, sendMessage.Payload["text"], "Task: <b>fitness_ruby - Longer post body</b>")
-	require.Contains(t, sendMessage.Payload["text"], "Account: fitness_ruby")
-	require.Contains(t, sendMessage.Payload["text"], "<b>Files</b>")
-	require.Contains(t, sendMessage.Payload["text"], "clip.mp4")
-	require.Equal(t, "send:done1234:0", inlineButtonCallback(t, sendMessage.Payload, 0, 0))
-}
-
-func TestTelegramSendFileCallbackSendsDocument(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
-	calls := recordTelegramAPICalls(bot)
-
-	filePath := writeTestDownloadFile(t, "clip.mp4")
-	download := domain.NewDownload("https://x.com/user/status/123", domain.PlatformX, domain.ModeDefault)
-	download.ID = "done1234"
-	download.MarkCompleted(filePath)
-	repo.downloads = append(repo.downloads, download)
-	bot.fileManifest = NewFileManifestService(filepath.Dir(filePath), filepath.Dir(filePath))
-
-	err := bot.handleCallbackQuery(context.Background(), telegramCallbackQuery{
-		ID:      "callback-2",
-		Message: &telegramMessage{Chat: telegramChat{ID: 1234}},
-		Data:    "send:done1234:0",
-	})
-
-	require.NoError(t, err)
-	require.Equal(t, "answerCallbackQuery", (*calls)[0].Method)
-	require.NotNil(t, findTelegramCall(*calls, "sendDocument"))
-	sendMessage := lastTelegramCall(t, *calls, "sendMessage")
-	require.Contains(t, sendMessage.Payload["text"], "Sent 1 file(s) for done1234.")
-}
-
-func TestTelegramStatusNotificationIncludesTaskName(t *testing.T) {
-	download := domain.NewDownload("https://x.com/by_6kin/status/2071920629859991627?s=52", domain.PlatformGallery, domain.ModeDefault)
-	download.ID = "66a02112"
-	download.Status = domain.StatusCompleted
-	download.Metadata = `{
-		"title":"HMDw09NWEAIxNTQ",
-		"description":"学校の屋上は不良の溜まり場\n『てめぇ何見てんだよ💢』",
-		"url":"https://x.com/by_6kin/status/2071920629859991627?s=52",
-		"webpage_url":"https://x.com/by_6kin/status/2071920629859991627?s=52"
-	}`
-
-	message := formatStatusNotification(download)
-
-	require.Contains(t, message, "✅ 66a02112 completed")
-	require.Contains(t, message, "Task: by_6kin - 学校の屋上は不良の溜まり場")
-	require.Contains(t, message, "Account: by_6kin")
-	require.Contains(t, message, "Use /files 66a02112 or /send 66a02112")
-}
-
-func TestTelegramTaskSummaryPrefersAccountAndPostText(t *testing.T) {
-	download := domain.NewDownload("https://x.com/by_6kin/status/2071920629859991627?s=52", domain.PlatformGallery, domain.ModeDefault)
-	download.Metadata = `{"title":"HMDw09NWEAIxNTQ","description":"学校の屋上は不良の溜まり場\n『てめぇ何見てんだよ💢』"}`
-
-	summary := newTelegramTaskSummary(download)
-
-	require.Equal(t, "by_6kin", summary.Account)
-	require.Equal(t, "by_6kin - 学校の屋上は不良の溜まり場\n『てめぇ何見てんだよ💢』", summary.Name)
+func TestTelegramTaskSummaryUsesFirstContentLine(t *testing.T) {
+	d := domain.NewDownload("https://x.com/example/status/1", domain.PlatformX, domain.ModeDefault)
+	d.Metadata = `{"title":"generated", "description":"First line\nLonger body"}`
+	require.Equal(t, "First line", conciseTaskName(d))
 }
 
 func TestTelegramDispatchDoesNotBlockSubsequentUpdates(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	firstSendStarted := make(chan struct{})
 	unblockFirstSend := make(chan struct{})
@@ -267,7 +157,7 @@ func TestTelegramDispatchDoesNotBlockSubsequentUpdates(t *testing.T) {
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":77}}`)),
 				Header:     make(http.Header),
 				Request:    req,
 			}, nil
@@ -296,9 +186,11 @@ func TestTelegramDispatchDoesNotBlockSubsequentUpdates(t *testing.T) {
 	})
 
 	require.Eventually(t, func() bool {
-		return len(repo.downloads) == 1
+		page, err := repo.QueryTasks(domain.CatalogQuery{})
+		return err == nil && page.Total == 1
 	}, time.Second, 10*time.Millisecond)
 	close(unblockFirstSend)
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&sendCount) >= 1 }, time.Second, 10*time.Millisecond)
 }
 
 func TestTelegramSetBotCommands(t *testing.T) {
@@ -330,7 +222,7 @@ func newTestTelegramBot(t *testing.T, repo *mockRepo) *TelegramBotController {
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":77}}`)),
 				Header:     make(http.Header),
 				Request:    req,
 			}, nil
@@ -352,7 +244,7 @@ func recordTelegramAPICalls(bot *TelegramBotController) *[]telegramAPICall {
 			calls = append(calls, call)
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":77}}`)),
 				Header:     make(http.Header),
 				Request:    req,
 			}, nil
