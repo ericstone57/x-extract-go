@@ -1,12 +1,15 @@
 package infrastructure
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
 
@@ -323,7 +326,7 @@ func TestResolveGroupedText_NoGroupedNoNearby(t *testing.T) {
 	assert.Equal(t, "", text)
 }
 
-func TestResolveGroupedText_GroupedIDNoTextFallsBackToNearby(t *testing.T) {
+func TestResolveGroupedText_GroupedIDDoesNotBorrowNearbyCaption(t *testing.T) {
 	mockRepo := &mockMessageCacheRepo{
 		messages: []domain.TelegramMessageCache{
 			{ChannelID: "chan1", MessageID: "1906", Text: "", GroupedID: "group1"},
@@ -333,9 +336,9 @@ func TestResolveGroupedText_GroupedIDNoTextFallsBackToNearby(t *testing.T) {
 	}
 	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
 
-	// Grouped messages have no text, should fall back to nearby
+	// A known album must not borrow an unrelated nearby caption.
 	text := d.resolveGroupedText("chan1", "1906", "group1")
-	assert.Equal(t, "Nearby", text)
+	assert.Empty(t, text)
 }
 
 // ============================================================================
@@ -420,4 +423,143 @@ func TestCachedToMessageData_RealWorldScenario(t *testing.T) {
 	result := d.cachedToMessageData(cached)
 	assert.Equal(t, 1906, result.ID)
 	assert.Equal(t, "Kengo系列六期。本期共3个批次，第2批次。#DJ0005 🔺会员专享🔻", result.Text)
+}
+
+// fakeTelegramExport runs the real subprocess/parsing path with a bounded export
+// fixture. An unbounded channel export fails, as it can for private channels.
+func fakeTelegramExport(t *testing.T, messages []TelegramMessageData) *TelegramDownloader {
+	t.Helper()
+	dir := t.TempDir()
+	data, err := json.Marshal(TelegramExportData{ID: 123456, Messages: messages})
+	require.NoError(t, err)
+	fixture := filepath.Join(dir, "fixture.json")
+	require.NoError(t, os.WriteFile(fixture, data, 0600))
+	script := `#!/bin/sh
+range=""
+output=""
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+  -i) shift; range="$1" ;;
+  -o) shift; output="$1" ;;
+ esac
+ shift
+done
+[ -n "$range" ] || exit 1
+printf '%s' "$range" > "$(dirname "$0")/range"
+cp "$(dirname "$0")/fixture.json" "$output"
+`
+	binary := filepath.Join(dir, "tdl")
+	require.NoError(t, os.WriteFile(binary, []byte(script), 0700))
+	return NewTelegramDownloader(&domain.TelegramConfig{TDLBinary: binary}, dir, dir, dir, nil)
+}
+
+func TestTelegramExportResolvesAlbumCaption(t *testing.T) {
+	for _, captionID := range []int{100, 109, 118} {
+		t.Run(strconv.Itoa(captionID), func(t *testing.T) {
+			caption := "Album caption #example"
+			d := fakeTelegramExport(t, []TelegramMessageData{
+				{ID: 110, Text: "Unrelated album", Raw: &TelegramRawMessage{GroupedID: 2}},
+				{ID: captionID, Text: caption, Raw: &TelegramRawMessage{GroupedID: 1}},
+				{ID: 108, Date: 1700000000, Raw: &TelegramRawMessage{GroupedID: 1}},
+			})
+			msg, err := d.extractMessageContent(context.Background(), "https://t.me/example/108")
+			require.NoError(t, err)
+			require.Equal(t, 108, msg.ID)
+			require.Equal(t, int64(1700000000), msg.Date)
+			require.Equal(t, caption, msg.Text)
+			meta := d.buildTelegramMetadata("https://t.me/example/108", msg, nil)
+			require.Equal(t, caption, meta.ToEagleItem("video.mp4").Annotation)
+			data, err := os.ReadFile(filepath.Join(d.incomingDir, "range"))
+			require.NoError(t, err)
+			require.Equal(t, "98,118", string(data))
+		})
+	}
+}
+
+func TestTelegramExportDoesNotBorrowAnotherAlbumCaption(t *testing.T) {
+	d := fakeTelegramExport(t, []TelegramMessageData{
+		{ID: 109, Text: "Another album", Raw: &TelegramRawMessage{GroupedID: 2}},
+		{ID: 108, Raw: &TelegramRawMessage{GroupedID: 1}},
+	})
+	msg, err := d.extractMessageContent(context.Background(), "https://t.me/example/108")
+	require.NoError(t, err)
+	require.Empty(t, msg.Text)
+}
+
+func TestTelegramIncompleteCacheRefreshesAlbumCaption(t *testing.T) {
+	for _, single := range []bool{false, true} {
+		t.Run(strconv.FormatBool(single), func(t *testing.T) {
+			d := fakeTelegramExport(t, []TelegramMessageData{
+				{ID: 111, Text: "Shared album caption", Raw: &TelegramRawMessage{GroupedID: 1}},
+				{ID: 108, Raw: &TelegramRawMessage{GroupedID: 1}},
+			})
+			repo, err := NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "cache.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, repo.Close()) })
+			require.NoError(t, repo.SaveMessage(&domain.TelegramMessageCache{ChannelID: "example", MessageID: "108", GroupedID: "1"}))
+			d.SetMessageCacheRepository(repo)
+			var msg *TelegramMessageData
+			if single {
+				msg = d.fetchSingleMessageData(context.Background(), "example", "108")
+			} else {
+				msg, err = d.extractMessageContent(context.Background(), "https://t.me/example/108")
+				require.NoError(t, err)
+			}
+			require.NotNil(t, msg)
+			require.Equal(t, "Shared album caption", msg.Text)
+			// Cache originals, not a caption copied into a different message.
+			original, err := repo.GetMessage("example", "108")
+			require.NoError(t, err)
+			require.Empty(t, original.Text)
+			sibling, err := repo.GetMessage("example", "111")
+			require.NoError(t, err)
+			require.NotNil(t, sibling)
+			require.Equal(t, "Shared album caption", sibling.Text)
+		})
+	}
+}
+
+func TestTelegramCaptionCacheAvoidsAnotherExport(t *testing.T) {
+	for _, single := range []bool{false, true} {
+		t.Run(strconv.FormatBool(single), func(t *testing.T) {
+			d := newTestTelegramDownloader(&domain.TelegramConfig{TDLBinary: "/does-not-exist/tdl"})
+			d.SetMessageCacheRepository(&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
+				{ChannelID: "example", MessageID: "108", GroupedID: "1"},
+				{ChannelID: "example", MessageID: "111", GroupedID: "1", Text: "Cached album caption"},
+			}})
+			var msg *TelegramMessageData
+			var err error
+			if single {
+				msg = d.fetchSingleMessageData(context.Background(), "example", "108")
+			} else {
+				msg, err = d.extractMessageContent(context.Background(), "https://t.me/example/108")
+			}
+			require.NoError(t, err)
+			require.NotNil(t, msg)
+			require.Equal(t, "Cached album caption", msg.Text)
+		})
+	}
+}
+
+func TestTelegramExportPreservesOwnCaption(t *testing.T) {
+	d := fakeTelegramExport(t, []TelegramMessageData{
+		{ID: 109, Text: "Sibling caption", Raw: &TelegramRawMessage{GroupedID: 1}},
+		{ID: 108, Text: "Own caption", Raw: &TelegramRawMessage{GroupedID: 1}},
+	})
+	msg, err := d.extractMessageContent(context.Background(), "https://t.me/example/108")
+	require.NoError(t, err)
+	require.Equal(t, "Own caption", msg.Text)
+}
+
+func TestFetchCaptionBypassesStaleCacheWithoutDownload(t *testing.T) {
+	d := fakeTelegramExport(t, []TelegramMessageData{
+		{ID: 108, Raw: &TelegramRawMessage{GroupedID: 1}},
+		{ID: 111, Text: "Fresh caption", Raw: &TelegramRawMessage{GroupedID: 1}},
+	})
+	d.SetMessageCacheRepository(&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
+		{ChannelID: "example", MessageID: "108", Text: "Stale caption"},
+	}})
+	caption, err := d.FetchCaption(context.Background(), "https://t.me/example/108")
+	require.NoError(t, err)
+	require.Equal(t, "Fresh caption", caption)
 }
