@@ -81,18 +81,21 @@ func finish(src Source, task *domain.Download, dir, completed string, res *Resul
 		return nil, fmt.Errorf("create completed folder: %w", err)
 	}
 	files := make([]string, 0, len(res.Files))
+	needSidecar := map[string]bool{}
 	for _, file := range res.Files {
 		if !within(dir, file) {
-			files = append(files, file) // already in the library
+			// Already in the library: keep its sidecar, add one only if missing.
+			files = append(files, file)
+			needSidecar[file] = !FileExists(SidecarPath(file))
 			continue
 		}
 		dest := filepath.Join(completed, filepath.Base(file))
 		if err := MoveFile(file, dest); err != nil {
 			return nil, err
 		}
-		if sidecar := SidecarPath(file); FileExists(sidecar) {
-			_ = MoveFile(sidecar, SidecarPath(dest)) // best effort; one is written below otherwise
-		}
+		// The tool's own sidecar (yt-dlp) travels with the file; otherwise one
+		// is written from Meta, replacing any left over from an earlier download.
+		needSidecar[dest] = !FileExists(SidecarPath(file)) || MoveFile(SidecarPath(file), SidecarPath(dest)) != nil
 		files = append(files, dest)
 	}
 
@@ -108,7 +111,7 @@ func finish(src Source, task *domain.Download, dir, completed string, res *Resul
 		meta.Platform = string(src.Platform())
 	}
 	for _, file := range files {
-		if !FileExists(SidecarPath(file)) {
+		if needSidecar[file] {
 			_ = WriteInfoJSON(file, meta) // a missing sidecar only loses Eagle details
 		}
 	}

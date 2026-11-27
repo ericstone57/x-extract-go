@@ -33,10 +33,11 @@ func New(config *domain.TwitterConfig, fallback source.Source) *Source {
 
 func (s *Source) Platform() domain.Platform { return domain.PlatformX }
 
-// Match claims single posts. Account and media timelines fall through to
-// the gallery-dl source, which handles them better than yt-dlp.
+// Match claims single posts and /i/ pages (broadcasts, spaces), which
+// yt-dlp handles. Account and media timelines fall through to the gallery-dl
+// source, which handles them better.
 func (s *Source) Match(u *url.URL) bool {
-	return source.HostIs(u, hosts...) && strings.Contains(u.Path, "/status/")
+	return source.HostIs(u, hosts...) && (strings.Contains(u.Path, "/status/") || strings.HasPrefix(u.Path, "/i/"))
 }
 
 // Validate accepts any X link, so a timeline can still be sent here explicitly.

@@ -61,6 +61,8 @@ func TestRunMovesFilesWritesSidecarsAndRecordsMetadata(t *testing.T) {
 	}}
 	task := domain.NewDownload("https://example.com/p/1", "test", domain.ModeDefault)
 	task.Metadata = `{"gallerydl_filters":"videos=true"}`
+	// A sidecar left from an earlier download of b.jpg is replaced.
+	write(t, filepath.Join(d.Completed, "b.info.json"), `{"title":"stale"}`)
 
 	out, err := Run(context.Background(), src, task, d)
 	require.NoError(t, err)

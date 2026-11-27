@@ -31,6 +31,8 @@ func TestMatchClaimsPostsAndLeavesTimelines(t *testing.T) {
 		"https://x.com/user/status/123":         true,
 		"https://twitter.com/user/status/1?s=2": true,
 		"https://www.x.com/user/status/123":     true,
+		"https://x.com/i/broadcasts/1abc":       true,
+		"https://x.com/i/spaces/1abc":           true,
 		"https://x.com/user":                    false,
 		"https://x.com/user/media":              false,
 		"https://x.company.com/a/status/1":      false,
