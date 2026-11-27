@@ -43,29 +43,16 @@ func (h *DownloadHandler) AddDownload(c *gin.Context) {
 		return
 	}
 
-	// Auto-detect platform if not provided
-	platform := domain.Platform(req.Platform)
-	if platform == "" {
-		platform = domain.DetectPlatform(req.URL)
-		if platform == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported URL or platform"})
-			return
-		}
-	}
-
-	// Default mode
-	mode := domain.DownloadMode(req.Mode)
-	if mode == "" {
-		mode = domain.ModeDefault
-	}
-
-	if platform == domain.PlatformThreads && domain.DetectThreadsURLType(req.URL) != domain.ThreadsURLTypePost {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Threads support currently expects a post URL"})
+	download, err := h.queueMgr.Submit(app.SubmitRequest{
+		URL:      req.URL,
+		Platform: domain.Platform(req.Platform),
+		Mode:     domain.DownloadMode(req.Mode),
+		Filters:  req.Filters,
+	})
+	if errors.Is(err, app.ErrInvalidLink) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	// Add to queue
-	download, err := h.queueMgr.AddDownload(req.URL, platform, mode, req.Filters)
 	if err != nil {
 		h.logger.Error("Failed to add download", zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

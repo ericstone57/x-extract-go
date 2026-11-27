@@ -21,7 +21,7 @@ func TestCatalogAPIValidationAndArchive(t *testing.T) {
 	d.Metadata = `{"description":"Searchable caption"}`
 	require.NoError(t, repo.Create(d))
 	router := gin.New()
-	h := NewCatalogHandler(repo)
+	h := NewCatalogHandler(repo, []domain.Platform{domain.PlatformX, domain.PlatformTelegram})
 	router.GET("/tasks", h.Tasks)
 	router.POST("/tasks/:id/archive", h.Archive)
 	for _, tc := range []struct {

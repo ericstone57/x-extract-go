@@ -15,6 +15,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
+	"github.com/yourusername/x-extract-go/internal/source"
 	"go.uber.org/zap"
 )
 
@@ -137,7 +138,7 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 
 	items := make([]*domain.EagleItem, 0, len(files))
 	for _, file := range files {
-		if !infrastructure.IsMediaFile(file.Path) {
+		if !source.IsMediaFile(file.Path) {
 			continue
 		}
 		item := i.eagleItemForFile(download, file.Path)
@@ -355,7 +356,7 @@ func moveImportedFileSet(mediaPath, importedDir string, importLog *infrastructur
 			continue
 		}
 		dst := filepath.Join(importedDir, filepath.Base(src))
-		if err := infrastructure.MoveFile(src, dst); err != nil && importLog != nil {
+		if err := source.MoveFile(src, dst); err != nil && importLog != nil {
 			importLog.Logf("Warning: failed to move %s: %v", filepath.Base(src), err)
 		}
 	}

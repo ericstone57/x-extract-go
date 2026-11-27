@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 type captionTestDownloader struct {
@@ -23,10 +25,10 @@ type captionTestDownloader struct {
 }
 
 func (d *captionTestDownloader) Platform() domain.Platform { return domain.PlatformTelegram }
-func (d *captionTestDownloader) Validate(string) error     { return nil }
-func (d *captionTestDownloader) Download(context.Context, *domain.Download, domain.DownloadProgressCallback) error {
+func (d *captionTestDownloader) Match(*url.URL) bool       { return true }
+func (d *captionTestDownloader) Download(context.Context, *source.Job) (*source.Result, error) {
 	d.downloads++
-	return fmt.Errorf("media download must not run")
+	return nil, fmt.Errorf("media download must not run")
 }
 func (d *captionTestDownloader) FetchCaption(context.Context, string) (string, error) {
 	d.calls++
@@ -143,7 +145,7 @@ func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (
 	fetcher := &captionTestDownloader{caption: caption}
 	config := domain.DefaultConfig()
 	config.Download.BaseDir = dir
-	manager := NewDownloadManager(repo, map[domain.Platform]domain.Downloader{domain.PlatformTelegram: fetcher}, nil, &config.Download, nil)
+	manager := NewDownloadManager(repo, source.NewRegistry(fetcher), nil, &config.Download, nil)
 	manager.SetEagleImporter(NewEagleImporter(&domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil))
 	return manager, download, fetcher
 }

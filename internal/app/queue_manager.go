@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
@@ -27,6 +29,7 @@ func IsDockerMode() bool {
 type QueueManager struct {
 	repo                  domain.DownloadRepository
 	downloadMgr           *DownloadManager
+	sources               *source.Registry
 	config                *domain.QueueConfig
 	multiLogger           *logger.MultiLogger
 	completedDir          string // Path to completed downloads directory for file-based dedup
@@ -37,7 +40,7 @@ type QueueManager struct {
 	exitChan              chan struct{} // Signals when auto-exit is triggered
 	workerWg              sync.WaitGroup
 	processingURLs        sync.Map   // In-memory guard: URL -> bool, prevents double-dispatch
-	addMu                 sync.Mutex // Serializes AddDownload calls for atomic duplicate check+create
+	addMu                 sync.Mutex // Serializes Submit calls for atomic duplicate check+create
 }
 
 // SetSkipCompletedDirDedup disables fallback file scanning for large completed directories.
@@ -49,6 +52,7 @@ func (qm *QueueManager) SetSkipCompletedDirDedup(skip bool) {
 func NewQueueManager(
 	repo domain.DownloadRepository,
 	downloadMgr *DownloadManager,
+	sources *source.Registry,
 	config *domain.QueueConfig,
 	multiLogger *logger.MultiLogger,
 	completedDir string,
@@ -56,6 +60,7 @@ func NewQueueManager(
 	return &QueueManager{
 		repo:         repo,
 		downloadMgr:  downloadMgr,
+		sources:      sources,
 		config:       config,
 		multiLogger:  multiLogger,
 		completedDir: completedDir,
@@ -137,17 +142,37 @@ func (qm *QueueManager) IsRunning() bool {
 	return qm.running
 }
 
-// AddDownload adds a download to the queue
-func (qm *QueueManager) AddDownload(url string, platform domain.Platform, mode domain.DownloadMode, filters string) (*domain.Download, error) {
-	// Validate platform
-	if !domain.ValidatePlatform(platform) {
-		return nil, fmt.Errorf("invalid platform: %s", platform)
-	}
+// ErrInvalidLink marks submissions rejected because of the link itself
+// (unsupported site, wrong kind of page, unknown platform or mode).
+var ErrInvalidLink = errors.New("invalid link")
 
-	// Validate mode
-	if !domain.ValidateMode(mode) {
-		return nil, fmt.Errorf("invalid mode: %s", mode)
+// SubmitRequest is a link to download, from any entry point.
+type SubmitRequest struct {
+	URL      string
+	Platform domain.Platform     // optional; chosen from the URL when empty
+	Mode     domain.DownloadMode // optional; Telegram album handling
+	Filters  string              // optional gallery-dl options, "key=value|key=value"
+}
+
+// Submit queues a link. Every entry point (API, CLI, Telegram bot, Apple
+// Shortcuts) comes through here, so routing and duplicate checks are the
+// same everywhere. A link already queued, or already downloaded with its
+// files still present, returns the existing task.
+func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
+	url := strings.TrimSpace(req.URL)
+	src, err := qm.sources.Route(url, req.Platform)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLink, err)
 	}
+	platform := src.Platform()
+	mode := req.Mode
+	if mode == "" {
+		mode = domain.ModeDefault
+	}
+	if !domain.ValidateMode(mode) {
+		return nil, fmt.Errorf("%w: invalid mode: %s", ErrInvalidLink, mode)
+	}
+	filters := req.Filters
 
 	// Serialize duplicate check + create to prevent TOCTOU race condition
 	// where concurrent AddDownload calls for the same URL both pass the check
@@ -216,7 +241,7 @@ func (qm *QueueManager) AddDownload(url string, platform domain.Platform, mode d
 	// Scan completed directory for files matching this URL's content ID
 	// This catches cases where DB record is missing/incomplete but files exist on disk
 	if !qm.skipCompletedDirDedup {
-		if foundFile := qm.scanCompletedDirForURL(url, platform); foundFile != "" {
+		if foundFile := qm.findCompletedFile(src, url); foundFile != "" {
 			if qm.multiLogger != nil {
 				qm.multiLogger.LogQueueEvent("download_found_in_completed_dir",
 					zap.String("url", url),
@@ -491,112 +516,32 @@ func fileExistsWithin(path string, timeout time.Duration) (bool, bool) {
 	}
 }
 
-// scanCompletedDirForURL scans the completed directory for files matching a URL's content ID.
-// This provides file-based deduplication as a fallback when DB records are missing/incomplete.
-// Returns the path of the first matching file found, or empty string if none found.
-func (qm *QueueManager) scanCompletedDirForURL(url string, platform domain.Platform) string {
-	if qm.completedDir == "" {
+// findCompletedFile looks in the completed folder for a file the source
+// already produced for this URL. It catches links whose task record is gone
+// but whose files are still on disk.
+func (qm *QueueManager) findCompletedFile(src source.Source, url string) string {
+	matcher, ok := src.(source.CompletedMatcher)
+	if !ok || qm.completedDir == "" {
 		return ""
 	}
-
-	// Extract a content identifier from the URL based on platform
-	contentID := extractContentIDFromURL(url, platform)
-	if contentID == "" {
+	match := matcher.CompletedMatcher(url)
+	if match == nil {
 		return ""
 	}
-
-	// Scan completed directory for files matching the content ID pattern
 	entries, err := os.ReadDir(qm.completedDir)
 	if err != nil {
 		return ""
 	}
-
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		// Skip metadata files
-		if strings.HasSuffix(name, ".info.json") {
-			continue
-		}
-		// Check if this is a media file containing our content ID
-		nameWithoutExt := strings.TrimSuffix(name, filepath.Ext(name))
-		if matchesContentID(nameWithoutExt, contentID, platform) {
+		if name := entry.Name(); !entry.IsDir() && source.IsMediaFile(name) && match(name) {
 			return filepath.Join(qm.completedDir, name)
 		}
 	}
-
 	return ""
 }
 
-// extractContentIDFromURL extracts a unique content identifier from a download URL.
-// For Twitter: the tweet ID (last numeric path segment)
-// For Telegram: the message ID (last path segment)
-// For Threads: the post shortcode after /post/
-func extractContentIDFromURL(url string, platform domain.Platform) string {
-	// Remove protocol prefix
-	cleaned := strings.TrimPrefix(url, "https://")
-	cleaned = strings.TrimPrefix(cleaned, "http://")
-	// Remove query params
-	if idx := strings.Index(cleaned, "?"); idx > 0 {
-		cleaned = cleaned[:idx]
-	}
-	// Remove trailing slash
-	cleaned = strings.TrimRight(cleaned, "/")
-
-	parts := strings.Split(cleaned, "/")
-
-	switch platform {
-	case domain.PlatformX:
-		// URL: x.com/{user}/status/{tweet_id} or twitter.com/{user}/status/{tweet_id}
-		if len(parts) >= 4 {
-			return parts[len(parts)-1] // tweet_id
-		}
-	case domain.PlatformTelegram:
-		// URL: t.me/{channel}/{message_id} or t.me/c/{channel_id}/{message_id}
-		if len(parts) >= 3 {
-			return parts[len(parts)-1] // message_id
-		}
-	case domain.PlatformThreads:
-		// URL: threads.com/@user/post/{shortcode}
-		for i := 0; i < len(parts)-1; i++ {
-			if parts[i] == "post" {
-				return parts[i+1]
-			}
-		}
-	}
-
-	return ""
-}
-
-// matchesContentID checks if a filename (without extension) contains the content ID
-// in the expected position for the given platform.
-func matchesContentID(nameWithoutExt, contentID string, platform domain.Platform) bool {
-	parts := strings.Split(nameWithoutExt, "_")
-
-	switch platform {
-	case domain.PlatformX:
-		// Twitter filename format: {uploader_id}_{tweet_id}
-		// The tweet_id should be the second part (or last part)
-		if len(parts) >= 2 && parts[len(parts)-1] == contentID {
-			return true
-		}
-	case domain.PlatformTelegram:
-		// Telegram filename format: {channel_id}_{message_id}_{media_id}
-		// The message_id should be the second part
-		if len(parts) >= 2 && parts[1] == contentID {
-			return true
-		}
-	case domain.PlatformThreads:
-		// Threads filename format: threads_{shortcode}_{index}
-		if len(parts) >= 3 && parts[0] == "threads" && parts[1] == contentID {
-			return true
-		}
-	}
-
-	return false
-}
+// Platforms lists the platforms tasks can be submitted to.
+func (qm *QueueManager) Platforms() []domain.Platform { return qm.sources.Platforms() }
 
 // Catalog exposes the persisted history capability without changing legacy queue clients.
 func (qm *QueueManager) Catalog() domain.CatalogRepository {

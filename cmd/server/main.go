@@ -154,59 +154,11 @@ func runServer() {
 	resolveToolBinary(log, "tdl", &config.Telegram.TDLBinary, binDir, config.Download.TDLVersion, config.Download.AutoInstall, preferManaged)
 	resolveToolBinary(log, "gallery-dl", &config.GalleryDL.GalleryDLBinary, binDir, config.Download.GalleryDLVersion, config.Download.AutoInstall, preferManaged)
 
-	// Get logs directory for download output
-	logsDir := config.Download.LogsDir()
-
-	// Initialize downloaders with logs directory and event logger
-	telegramDownloader := infrastructure.NewTelegramDownloader(
-		&config.Telegram,
-		config.Download.IncomingDir(),
-		config.Download.CompletedDir(),
-		logsDir,
-		multiLog,
-	)
-	// Set channel repository for channel name lookups
-	telegramDownloader.SetChannelRepository(repo)
-	// Set message cache repository for caching message metadata
-	telegramDownloader.SetMessageCacheRepository(repo)
-
-	galleryDownloader := infrastructure.NewGalleryDownloader(
-		&config.GalleryDL,
-		config.Download.IncomingDir(),
-		config.Download.CompletedDir(),
-		config.Download.CookiesDir(),
-		logsDir,
-		multiLog,
-	)
-	threadsDownloader := infrastructure.NewThreadsDownloader(
-		config.Download.IncomingDir(),
-		config.Download.CompletedDir(),
-		config.Download.CookiesDir(),
-		logsDir,
-		multiLog,
-	)
-
-	twitterDownloader := infrastructure.NewTwitterDownloader(
-		&config.Twitter,
-		config.Download.IncomingDir(),
-		config.Download.CompletedDir(),
-		logsDir,
-		multiLog,
-	)
-	// Photo-only tweets: yt-dlp errors with "No video could be found"; use
-	// gallery-dl as a fallback so image posts still get downloaded.
-	twitterDownloader.SetFallback(galleryDownloader)
-
-	downloaders := map[domain.Platform]domain.Downloader{
-		domain.PlatformX:         twitterDownloader,
-		domain.PlatformTelegram:  telegramDownloader,
-		domain.PlatformInstagram: galleryDownloader, // Instagram uses gallery-dl for both posts and accounts
-		domain.PlatformThreads:   threadsDownloader,
-		domain.PlatformGallery:   galleryDownloader,
-	}
+	// Every platform plugin is registered in app.NewSources.
+	sources := app.NewSources(config, repo, multiLog)
 
 	// Initialize download manager
-	downloadMgr := app.NewDownloadManager(repo, downloaders, notifier, &config.Download, log)
+	downloadMgr := app.NewDownloadManager(repo, sources, notifier, &config.Download, log)
 	eagleImporter := app.NewEagleImporter(
 		&config.Eagle,
 		config.Download.CompletedDir(),
@@ -221,7 +173,7 @@ func runServer() {
 	}
 
 	// Initialize queue manager
-	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
+	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir())
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
 	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir

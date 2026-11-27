@@ -1,8 +1,9 @@
-package infrastructure
+package telegram
 
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 // mockMessageCacheRepo is a mock implementation of TelegramMessageCacheRepository for testing
@@ -57,14 +60,12 @@ func (m *mockMessageCacheRepo) GetNearbyMessages(channelID, messageID string, ms
 	return result, nil
 }
 
-func newTestTelegramDownloader(config *domain.TelegramConfig) *TelegramDownloader {
-	return NewTelegramDownloader(config, "/tmp/incoming", "/tmp/completed", "/tmp/logs", nil)
+func newTestSource(config *domain.TelegramConfig) *Source {
+	return New(config, "/tmp/incoming", nil, nil, nil)
 }
 
-func newTestTelegramDownloaderWithMockRepo(mockRepo *mockMessageCacheRepo) *TelegramDownloader {
-	d := NewTelegramDownloader(&domain.TelegramConfig{}, "/tmp/incoming", "/tmp/completed", "/tmp/logs", nil)
-	d.SetMessageCacheRepository(mockRepo)
-	return d
+func newTestSourceWithMockRepo(mockRepo *mockMessageCacheRepo) *Source {
+	return New(&domain.TelegramConfig{}, "/tmp/incoming", nil, nil, mockRepo)
 }
 
 func TestBuildTDLCommand_IncludesSkipSame(t *testing.T) {
@@ -74,7 +75,7 @@ func TestBuildTDLCommand_IncludesSkipSame(t *testing.T) {
 		StoragePath: "/tmp/storage",
 		TDLBinary:   "tdl",
 	}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	dl := domain.NewDownload("https://t.me/channel/123", domain.PlatformTelegram, domain.ModeDefault)
 	args := downloader.buildTDLCommand(dl, "/tmp/download")
@@ -90,7 +91,7 @@ func TestBuildTDLCommand_BasicArgs(t *testing.T) {
 		StoragePath: "/data/storage",
 		TDLBinary:   "tdl",
 	}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	dl := domain.NewDownload("https://t.me/channel/456", domain.PlatformTelegram, domain.ModeDefault)
 	args := downloader.buildTDLCommand(dl, "/tmp/tempdir")
@@ -111,7 +112,7 @@ func TestBuildTDLCommand_GroupMode(t *testing.T) {
 		StoragePath: "/tmp/storage",
 		UseGroup:    false,
 	}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	// ModeGroup should force --group
 	dl := domain.NewDownload("https://t.me/channel/789", domain.PlatformTelegram, domain.ModeGroup)
@@ -132,7 +133,7 @@ func TestBuildTDLCommand_RewriteExt(t *testing.T) {
 		StoragePath: "/tmp/storage",
 		RewriteExt:  true,
 	}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	dl := domain.NewDownload("https://t.me/channel/123", domain.PlatformTelegram, domain.ModeDefault)
 	args := downloader.buildTDLCommand(dl, "/tmp/tempdir")
@@ -146,7 +147,7 @@ func TestBuildTDLCommand_ExtraParams(t *testing.T) {
 		StoragePath: "/tmp/storage",
 		ExtraParams: "--threads 8 --limit 4",
 	}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	dl := domain.NewDownload("https://t.me/channel/123", domain.PlatformTelegram, domain.ModeDefault)
 	args := downloader.buildTDLCommand(dl, "/tmp/tempdir")
@@ -158,7 +159,7 @@ func TestBuildTDLCommand_ExtraParams(t *testing.T) {
 
 func TestGetExistingDownloadedFiles_WithMetadata(t *testing.T) {
 	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	download := &domain.Download{
 		ID:       "test-123",
@@ -175,7 +176,7 @@ func TestGetExistingDownloadedFiles_WithMetadata(t *testing.T) {
 
 func TestGetExistingDownloadedFiles_NoMetadata(t *testing.T) {
 	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	download := &domain.Download{
 		ID:       "test-123",
@@ -190,7 +191,7 @@ func TestGetExistingDownloadedFiles_NoMetadata(t *testing.T) {
 
 func TestGetExistingDownloadedFiles_InvalidMetadata(t *testing.T) {
 	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
+	downloader := newTestSource(config)
 
 	download := &domain.Download{
 		ID:       "test-123",
@@ -201,67 +202,6 @@ func TestGetExistingDownloadedFiles_InvalidMetadata(t *testing.T) {
 
 	files := downloader.getExistingDownloadedFiles(download)
 	assert.Nil(t, files)
-}
-
-func TestCheckFilesExist_AllExist(t *testing.T) {
-	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
-
-	// Create temp files
-	tmpDir, err := os.MkdirTemp("", "test-files-*")
-	assert.NoError(t, err)
-	defer os.RemoveAll(tmpDir)
-
-	file1 := filepath.Join(tmpDir, "file1.mp4")
-	file2 := filepath.Join(tmpDir, "file2.jpg")
-	os.WriteFile(file1, []byte("test"), 0644)
-	os.WriteFile(file2, []byte("test"), 0644)
-
-	allExist, missing := downloader.checkFilesExist([]string{file1, file2})
-	assert.True(t, allExist)
-	assert.Nil(t, missing)
-}
-
-func TestCheckFilesExist_SomeMissing(t *testing.T) {
-	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
-
-	// Create temp directory and one file
-	tmpDir, err := os.MkdirTemp("", "test-files-*")
-	assert.NoError(t, err)
-	defer os.RemoveAll(tmpDir)
-
-	existingFile := filepath.Join(tmpDir, "existing.mp4")
-	os.WriteFile(existingFile, []byte("test"), 0644)
-
-	allExist, missing := downloader.checkFilesExist([]string{existingFile, "/nonexistent/path/file.mp4"})
-	assert.False(t, allExist)
-	assert.Len(t, missing, 1)
-	assert.Contains(t, missing[0], "/nonexistent/path/file.mp4")
-}
-
-func TestUpdateMetadataAfterPartialDeletion(t *testing.T) {
-	config := &domain.TelegramConfig{}
-	downloader := newTestTelegramDownloader(config)
-
-	download := &domain.Download{
-		ID:       "test-123",
-		URL:      "https://t.me/channel/123",
-		Platform: domain.PlatformTelegram,
-		Metadata: `{"files": ["/tmp/completed/file1.mp4", "/tmp/completed/file2.jpg", "/tmp/completed/file3.jpg"]}`,
-	}
-
-	remainingFiles := []string{"/tmp/completed/file1.mp4", "/tmp/completed/file3.jpg"}
-	downloader.updateMetadataAfterPartialDeletion(download, remainingFiles)
-
-	// Verify metadata was updated
-	var metadata map[string]interface{}
-	err := json.Unmarshal([]byte(download.Metadata), &metadata)
-	assert.NoError(t, err)
-
-	filesRaw := metadata["files"].([]interface{})
-	assert.Len(t, filesRaw, 2)
-	assert.Contains(t, metadata["note"], "deleted by user")
 }
 
 // ============================================================================
@@ -293,7 +233,7 @@ func TestResolveGroupedText_FindsTextByGroupedID(t *testing.T) {
 			{ChannelID: "chan1", MessageID: "1907", Text: "Album caption", GroupedID: "group1"},
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	text := d.resolveGroupedText("chan1", "1906", "group1")
 	assert.Equal(t, "Album caption", text)
@@ -306,7 +246,7 @@ func TestResolveGroupedText_FallsBackToNearbyMessages(t *testing.T) {
 			{ChannelID: "chan1", MessageID: "1907", Text: "Nearby text", GroupedID: ""},
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	// No grouped_id, should fall back to nearby
 	text := d.resolveGroupedText("chan1", "1906", "")
@@ -319,7 +259,7 @@ func TestResolveGroupedText_NoGroupedNoNearby(t *testing.T) {
 			{ChannelID: "chan1", MessageID: "1906", Text: "", GroupedID: ""},
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	// No grouped_id, no nearby messages with text
 	text := d.resolveGroupedText("chan1", "1906", "")
@@ -334,7 +274,7 @@ func TestResolveGroupedText_GroupedIDDoesNotBorrowNearbyCaption(t *testing.T) {
 			{ChannelID: "chan1", MessageID: "1908", Text: "Nearby", GroupedID: ""}, // not in group but has text
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	// A known album must not borrow an unrelated nearby caption.
 	text := d.resolveGroupedText("chan1", "1906", "group1")
@@ -346,7 +286,7 @@ func TestResolveGroupedText_GroupedIDDoesNotBorrowNearbyCaption(t *testing.T) {
 // ============================================================================
 
 func TestCachedToMessageData_WithText(t *testing.T) {
-	d := newTestTelegramDownloaderWithMockRepo(&mockMessageCacheRepo{})
+	d := newTestSourceWithMockRepo(&mockMessageCacheRepo{})
 
 	cached := &domain.TelegramMessageCache{
 		ChannelID: "chan1",
@@ -370,7 +310,7 @@ func TestCachedToMessageData_ResolvesGroupedText(t *testing.T) {
 			{ChannelID: "chan1", MessageID: "1907", Text: "Resolved from group", GroupedID: "group1"},
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	cached := &domain.TelegramMessageCache{
 		ChannelID: "chan1",
@@ -387,7 +327,7 @@ func TestCachedToMessageData_ResolvesGroupedText(t *testing.T) {
 
 func TestCachedToMessageData_NoCacheRepo(t *testing.T) {
 	// No message cache repo set - should not attempt resolution
-	d := newTestTelegramDownloader(&domain.TelegramConfig{})
+	d := newTestSource(&domain.TelegramConfig{})
 
 	cached := &domain.TelegramMessageCache{
 		ChannelID: "chan1",
@@ -410,7 +350,7 @@ func TestCachedToMessageData_RealWorldScenario(t *testing.T) {
 			{ChannelID: "3464638440", MessageID: "1907", Text: "Kengo系列六期。本期共3个批次，第2批次。#DJ0005 🔺会员专享🔻", GroupedID: "14126963880319333", Date: 1731600001},
 		},
 	}
-	d := newTestTelegramDownloaderWithMockRepo(mockRepo)
+	d := newTestSourceWithMockRepo(mockRepo)
 
 	cached := &domain.TelegramMessageCache{
 		ChannelID: "3464638440",
@@ -427,7 +367,7 @@ func TestCachedToMessageData_RealWorldScenario(t *testing.T) {
 
 // fakeTelegramExport runs the real subprocess/parsing path with a bounded export
 // fixture. An unbounded channel export fails, as it can for private channels.
-func fakeTelegramExport(t *testing.T, messages []TelegramMessageData) *TelegramDownloader {
+func fakeTelegramExport(t *testing.T, messages []TelegramMessageData) *Source {
 	t.Helper()
 	dir := t.TempDir()
 	data, err := json.Marshal(TelegramExportData{ID: 123456, Messages: messages})
@@ -450,7 +390,7 @@ cp "$(dirname "$0")/fixture.json" "$output"
 `
 	binary := filepath.Join(dir, "tdl")
 	require.NoError(t, os.WriteFile(binary, []byte(script), 0700))
-	return NewTelegramDownloader(&domain.TelegramConfig{TDLBinary: binary}, dir, dir, dir, nil)
+	return New(&domain.TelegramConfig{TDLBinary: binary}, dir, nil, nil, nil)
 }
 
 func TestTelegramExportResolvesAlbumCaption(t *testing.T) {
@@ -493,11 +433,11 @@ func TestTelegramIncompleteCacheRefreshesAlbumCaption(t *testing.T) {
 				{ID: 111, Text: "Shared album caption", Raw: &TelegramRawMessage{GroupedID: 1}},
 				{ID: 108, Raw: &TelegramRawMessage{GroupedID: 1}},
 			})
-			repo, err := NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "cache.db"))
+			repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "cache.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, repo.Close()) })
 			require.NoError(t, repo.SaveMessage(&domain.TelegramMessageCache{ChannelID: "example", MessageID: "108", GroupedID: "1"}))
-			d.SetMessageCacheRepository(repo)
+			d.messageCacheRepo = (repo)
 			var msg *TelegramMessageData
 			if single {
 				msg = d.fetchSingleMessageData(context.Background(), "example", "108")
@@ -522,8 +462,8 @@ func TestTelegramIncompleteCacheRefreshesAlbumCaption(t *testing.T) {
 func TestTelegramCaptionCacheAvoidsAnotherExport(t *testing.T) {
 	for _, single := range []bool{false, true} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
-			d := newTestTelegramDownloader(&domain.TelegramConfig{TDLBinary: "/does-not-exist/tdl"})
-			d.SetMessageCacheRepository(&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
+			d := newTestSource(&domain.TelegramConfig{TDLBinary: "/does-not-exist/tdl"})
+			d.messageCacheRepo = (&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
 				{ChannelID: "example", MessageID: "108", GroupedID: "1"},
 				{ChannelID: "example", MessageID: "111", GroupedID: "1", Text: "Cached album caption"},
 			}})
@@ -556,10 +496,55 @@ func TestFetchCaptionBypassesStaleCacheWithoutDownload(t *testing.T) {
 		{ID: 108, Raw: &TelegramRawMessage{GroupedID: 1}},
 		{ID: 111, Text: "Fresh caption", Raw: &TelegramRawMessage{GroupedID: 1}},
 	})
-	d.SetMessageCacheRepository(&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
+	d.messageCacheRepo = (&mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
 		{ChannelID: "example", MessageID: "108", Text: "Stale caption"},
 	}})
 	caption, err := d.FetchCaption(context.Background(), "https://t.me/example/108")
 	require.NoError(t, err)
 	require.Equal(t, "Fresh caption", caption)
+}
+
+func TestDownloadStagesFilesAndReadsCaption(t *testing.T) {
+	dir := t.TempDir()
+	// The fake tdl writes one file into the -d folder.
+	script := `#!/bin/sh
+while [ "$1" != "-d" ]; do shift; done
+echo jpg > "$2/3464638440_2685_6086895199301864978.jpg"
+`
+	binary := filepath.Join(dir, "tdl")
+	require.NoError(t, os.WriteFile(binary, []byte(script), 0700))
+	cache := &mockMessageCacheRepo{messages: []domain.TelegramMessageCache{
+		{ChannelID: "3464638440", MessageID: "2685", Text: "Caption #tag", Date: 1700000000},
+	}}
+	d := New(&domain.TelegramConfig{TDLBinary: binary}, dir, nil, nil, cache)
+	task := domain.NewDownload("https://t.me/c/3464638440/2685", domain.PlatformTelegram, domain.ModeSingle)
+	job := &source.Job{Task: task, Dir: t.TempDir(), Log: io.Discard}
+
+	res, err := d.Download(context.Background(), job)
+	require.NoError(t, err)
+	require.Len(t, res.Files, 1)
+	assert.Equal(t, "Caption #tag", res.Meta.Description)
+	assert.Contains(t, res.Meta.Tags, "#tag")
+}
+
+func TestDownloadKeepsFilesFromEarlierRun(t *testing.T) {
+	kept := filepath.Join(t.TempDir(), "1_2_3.jpg")
+	require.NoError(t, os.WriteFile(kept, []byte("jpg"), 0644))
+	d := New(&domain.TelegramConfig{TDLBinary: "/does-not-exist/tdl"}, t.TempDir(), nil, nil, nil)
+	task := domain.NewDownload("https://t.me/example/2", domain.PlatformTelegram, domain.ModeDefault)
+	task.Metadata = `{"title":"Earlier","files":["` + kept + `","/gone/1_2_4.jpg"]}`
+
+	res, err := d.Download(context.Background(), &source.Job{Task: task, Dir: t.TempDir(), Log: io.Discard})
+	require.NoError(t, err)
+	assert.Equal(t, []string{kept}, res.Files)
+	assert.Equal(t, "Earlier", res.Meta.Title)
+}
+
+func TestCompletedMatcherUsesMessageID(t *testing.T) {
+	d := newTestSource(&domain.TelegramConfig{})
+	match := d.CompletedMatcher("https://t.me/c/3464638440/2685?single")
+	require.NotNil(t, match)
+	assert.True(t, match("3464638440_2685_6086895199301864978.jpg"))
+	assert.False(t, match("3464638440_2686_1.jpg"))
+	assert.Nil(t, d.CompletedMatcher("https://t.me/example"))
 }

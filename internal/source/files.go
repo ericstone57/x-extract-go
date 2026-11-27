@@ -1,4 +1,4 @@
-package infrastructure
+package source
 
 import (
 	"encoding/json"
@@ -6,19 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
-
-// DownloadLogFileFormat is the format string for download log filenames.
-// The %s placeholder is replaced with the date in YYYYMMDD format.
-const DownloadLogFileFormat = "download-%s.log"
-
-// ImportLogFileFormat is the format string for Eagle import log filenames.
-// The %s placeholder is replaced with the date in YYYYMMDD format.
-const ImportLogFileFormat = "import-%s.log"
 
 // MediaExtensions is the canonical list of supported media file extensions.
 // Used by IsMediaFile and file-finding functions across all downloaders.
@@ -89,126 +80,6 @@ func GetFirstStringFromMap(data map[string]interface{}, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-// DownloadLogger provides common download log file operations.
-// Embed this in downloader structs to share log file management.
-type DownloadLogger struct {
-	LogsDir string
-}
-
-// ImportLogger writes human-readable Eagle import logs to the logs directory.
-type ImportLogger struct {
-	LogsDir string
-	RunID   string
-
-	file *os.File
-}
-
-func openDailyLogFile(logsDir, fileFormat string) (*os.File, error) {
-	if err := os.MkdirAll(logsDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create logs directory: %w", err)
-	}
-
-	dateStr := time.Now().Format("20060102")
-	logPath := filepath.Join(logsDir, fmt.Sprintf(fileFormat, dateStr))
-	return os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-}
-
-// OpenLogFile opens the shared daily download log file.
-func (dl *DownloadLogger) OpenLogFile() (*os.File, error) {
-	return openDailyLogFile(dl.LogsDir, DownloadLogFileFormat)
-}
-
-// OpenDownloadLogFile opens a per-download log file named dl-{id}.log.
-// Each download gets its own file so parallel downloads never interleave.
-func (dl *DownloadLogger) OpenDownloadLogFile(downloadID string) (*os.File, error) {
-	if err := os.MkdirAll(dl.LogsDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create logs directory: %w", err)
-	}
-	logPath := filepath.Join(dl.LogsDir, "dl-"+downloadID+".log")
-	return os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-}
-
-// WriteLogHeader writes the download start marker to the log file.
-func (dl *DownloadLogger) WriteLogHeader(file *os.File, downloadID, cmdLine string) {
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	fmt.Fprintf(file, "\n=== [%s] Download: %s ===\n", timestamp, downloadID)
-	fmt.Fprintf(file, "$ %s\n", cmdLine)
-}
-
-// WriteLogFooter writes the download end marker to the log file.
-func (dl *DownloadLogger) WriteLogFooter(file *os.File, success bool, message string) {
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	status := "SUCCESS"
-	if !success {
-		status = "FAILED"
-	}
-	fmt.Fprintf(file, "[%s] %s: %s\n", timestamp, status, message)
-	fmt.Fprintf(file, "=== END ===\n\n")
-}
-
-// NewImportLogger creates a new Eagle import logger and writes the run header.
-func NewImportLogger(logsDir, runID, completedDir string, dryRun bool) (*ImportLogger, error) {
-	file, err := openDailyLogFile(logsDir, ImportLogFileFormat)
-	if err != nil {
-		return nil, err
-	}
-
-	logger := &ImportLogger{
-		LogsDir: logsDir,
-		RunID:   runID,
-		file:    file,
-	}
-	logger.WriteRunHeader(completedDir, dryRun)
-
-	return logger, nil
-}
-
-// LogPath returns today's import log path.
-func (il *ImportLogger) LogPath() string {
-	dateStr := time.Now().Format("20060102")
-	return filepath.Join(il.LogsDir, fmt.Sprintf(ImportLogFileFormat, dateStr))
-}
-
-// WriteRunHeader writes the start marker for one Eagle import invocation.
-func (il *ImportLogger) WriteRunHeader(completedDir string, dryRun bool) {
-	if il == nil || il.file == nil {
-		return
-	}
-
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	fmt.Fprintf(il.file, "\n=== [%s] Eagle import run: %s ===\n", timestamp, il.RunID)
-	fmt.Fprintf(il.file, "completed_dir=%s dry_run=%t\n", completedDir, dryRun)
-}
-
-// Logf appends a timestamped log line for the current Eagle import run.
-func (il *ImportLogger) Logf(format string, args ...interface{}) {
-	if il == nil || il.file == nil {
-		return
-	}
-
-	message := fmt.Sprintf(format, args...)
-	message = strings.TrimRight(message, "\n")
-	if message == "" {
-		return
-	}
-
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	fmt.Fprintf(il.file, "[%s] [%s] %s\n", timestamp, il.RunID, message)
-}
-
-// Close writes the run footer and closes the underlying log file.
-func (il *ImportLogger) Close(imported, failed int) error {
-	if il == nil || il.file == nil {
-		return nil
-	}
-
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	fmt.Fprintf(il.file, "=== [%s] END %s imported=%d failed=%d ===\n\n", timestamp, il.RunID, imported, failed)
-	err := il.file.Close()
-	il.file = nil
-	return err
 }
 
 // WriteInfoJSON writes a MediaMetadata as a yt-dlp compatible .info.json file next to the media file.
@@ -307,18 +178,30 @@ func SanitizeFilename(name string) string {
 	return proposed
 }
 
-// WriteEagleMetadata writes an Eagle-compatible metadata JSON file next to the media file.
-// The file is named {basename}.eagle.json and mirrors an Eagle import item (path, name, website, tags, annotation, folderId); the importer converts it to a Web API v2 item/add entry.
-// The Name field is sanitized via SanitizeFilename to ensure filesystem compatibility.
-func WriteEagleMetadata(filePath string, meta *domain.MediaMetadata) error {
-	eagle := meta.ToEagleItem(filePath)
-	eagle.Name = SanitizeFilename(eagle.Name)
+// MediaFiles lists the media files under dir, in walk order.
+func MediaFiles(dir string) ([]string, error) {
+	var files []string
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && IsMediaFile(path) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files, err
+}
 
-	data, err := json.MarshalIndent(eagle, "", "  ")
+// ReadJSONMap decodes a JSON object file, reporting whether it succeeded.
+func ReadJSONMap(path string) (map[string]interface{}, bool) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("marshal eagle metadata: %w", err)
+		return nil, false
 	}
-
-	eaglePath := strings.TrimSuffix(filePath, filepath.Ext(filePath)) + ".eagle.json"
-	return os.WriteFile(eaglePath, data, 0644)
+	var m map[string]interface{}
+	if json.Unmarshal(data, &m) != nil {
+		return nil, false
+	}
+	return m, true
 }

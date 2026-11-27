@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -19,8 +18,6 @@ import (
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
-
-var shortcutURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
 // TelegramShortcutHandler accepts Telegram Bot API-shaped sendMessage requests
 // from Apple Shortcuts and queues links before forwarding the visible message.
@@ -101,21 +98,12 @@ func (h *TelegramShortcutHandler) SendMessage(c *gin.Context) {
 }
 
 func (h *TelegramShortcutHandler) queueLinksFromText(text string) ([]gin.H, []string) {
-	urls := extractShortcutURLs(text)
+	urls := app.ExtractURLs(text)
 	queued := make([]gin.H, 0, len(urls))
 	var skipped []string
 
 	for _, rawURL := range urls {
-		platform := domain.DetectPlatform(rawURL)
-		if platform == "" {
-			skipped = append(skipped, rawURL)
-			continue
-		}
-		mode := domain.ModeDefault
-		if platform == domain.PlatformTelegram {
-			mode = domain.ModeGroup
-		}
-		download, err := h.queueMgr.AddDownload(rawURL, platform, mode, "")
+		download, err := h.queueMgr.Submit(app.SubmitRequest{URL: rawURL})
 		if err != nil {
 			h.logger.Warn("Telegram Shortcut queue failed", zap.String("url", rawURL), zap.Error(err))
 			skipped = append(skipped, rawURL)
@@ -176,22 +164,4 @@ func telegramShortcutChatAllowed(config *domain.RemoteConfig, chatID int64) bool
 	}
 	configured, err := strconv.ParseInt(config.TelegramChatID, 10, 64)
 	return err == nil && configured == chatID
-}
-
-func extractShortcutURLs(text string) []string {
-	matches := shortcutURLPattern.FindAllString(text, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(matches))
-	urls := make([]string, 0, len(matches))
-	for _, match := range matches {
-		cleaned := strings.TrimRight(strings.TrimSpace(match), ".,;:!?)]}")
-		if cleaned == "" || seen[cleaned] {
-			continue
-		}
-		seen[cleaned] = true
-		urls = append(urls, cleaned)
-	}
-	return urls
 }

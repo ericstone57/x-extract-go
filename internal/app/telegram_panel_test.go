@@ -25,7 +25,7 @@ func newPersistentBot(t *testing.T) (*TelegramBotController, *infrastructure.SQL
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Close() })
-	qm := NewQueueManager(repo, nil, &domain.QueueConfig{}, nil, "")
+	qm := NewQueueManager(repo, nil, testSources(), &domain.QueueConfig{}, nil, "")
 	b, err := NewTelegramBotController(&domain.RemoteConfig{TelegramBotToken: "test", TelegramAllowedChatIDs: []int64{1234}}, qm, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	recordTelegramAPICalls(b)

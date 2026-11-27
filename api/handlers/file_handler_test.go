@@ -48,6 +48,7 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 	queueMgr := app.NewQueueManager(
 		repo,
 		nil,
+		nil,
 		&domain.QueueConfig{},
 		nil,
 		completedDir,

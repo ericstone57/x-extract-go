@@ -1,10 +1,12 @@
-package infrastructure
+// Package telegram downloads Telegram messages with tdl.
+package telegram
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
@@ -56,13 +59,11 @@ type TelegramPeerInfo struct {
 	UserID    int64 `json:"user_id,omitempty"`
 }
 
-// TelegramDownloader implements Downloader for Telegram
-type TelegramDownloader struct {
-	DownloadLogger   // Embedded shared log file operations
+// Source implements Downloader for Telegram
+type Source struct {
 	config           *domain.TelegramConfig
-	incomingDir      string
-	completedDir     string
-	eventLogger      *logger.MultiLogger // For structured events only (LogQueueEvent, LogAppError)
+	incomingDir      string              // scratch space for message exports
+	eventLogger      *logger.MultiLogger // structured events only (LogQueueEvent, LogAppError)
 	channelRepo      domain.TelegramChannelRepository
 	messageCacheRepo domain.TelegramMessageCacheRepository
 }
@@ -72,137 +73,85 @@ const telegramChannelListTimeout = 20 * time.Second
 // Include album members on either side of the requested message.
 const telegramMessageExportWindow = 10
 
-// NewTelegramDownloader creates a new Telegram downloader
-func NewTelegramDownloader(config *domain.TelegramConfig, incomingDir, completedDir, logsDir string, eventLogger *logger.MultiLogger) *TelegramDownloader {
-	return &TelegramDownloader{
-		DownloadLogger: DownloadLogger{LogsDir: logsDir},
-		config:         config,
-		incomingDir:    incomingDir,
-		completedDir:   completedDir,
-		eventLogger:    eventLogger,
-	}
-}
-
-// SetChannelRepository sets the channel repository for channel name lookups
-func (d *TelegramDownloader) SetChannelRepository(repo domain.TelegramChannelRepository) {
-	d.channelRepo = repo
-}
-
-// SetMessageCacheRepository sets the message cache repository
-func (d *TelegramDownloader) SetMessageCacheRepository(repo domain.TelegramMessageCacheRepository) {
-	d.messageCacheRepo = repo
+// New returns the Telegram source. workDir holds temporary message exports;
+// channels and messages cache channel names and captions (either may be nil).
+func New(config *domain.TelegramConfig, workDir string, eventLogger *logger.MultiLogger, channels domain.TelegramChannelRepository, messages domain.TelegramMessageCacheRepository) *Source {
+	return &Source{config: config, incomingDir: workDir, eventLogger: eventLogger, channelRepo: channels, messageCacheRepo: messages}
 }
 
 // Platform returns the platform this downloader handles
-func (d *TelegramDownloader) Platform() domain.Platform {
+func (d *Source) Platform() domain.Platform {
 	return domain.PlatformTelegram
 }
 
-// Validate validates if the downloader can handle the given URL
-func (d *TelegramDownloader) Validate(url string) error {
-	if !strings.HasPrefix(url, "https://t.me") {
-		return fmt.Errorf("invalid Telegram URL: %s", url)
+func (d *Source) Match(u *url.URL) bool { return source.HostIs(u, "t.me") }
+
+// Validate rejects links that are not Telegram messages.
+func (d *Source) Validate(rawURL string) error {
+	if u, err := url.Parse(rawURL); err != nil || !source.HostIs(u, "t.me") {
+		return fmt.Errorf("invalid Telegram URL: %s", rawURL)
 	}
 	return nil
 }
 
-// Download downloads media from Telegram
-func (d *TelegramDownloader) Download(ctx context.Context, download *domain.Download, progressCallback domain.DownloadProgressCallback) error {
-	// Validate URL
-	if err := d.Validate(download.URL); err != nil {
-		return err
-	}
-
-	// Update channel list if needed (for channel name lookups in metadata)
-	// This runs once every 7 days and won't block downloads if it fails
-	d.UpdateChannelListIfNeeded(ctx)
-
-	// Check if this is a re-download of a previously completed download
-	// If files were deleted by user, we should not re-download them
-	existingFiles := d.getExistingDownloadedFiles(download)
-	if len(existingFiles) > 0 {
-		// Some files from previous download still exist
-		// Check if ALL files from metadata still exist
-		allExist, missingFiles := d.checkFilesExist(existingFiles)
-		if allExist {
-			// All files exist, nothing to download
-			download.FilePath = existingFiles[0]
-			return nil
-		}
-		// Some files are missing (user deleted them intentionally)
-		// Update metadata to reflect the current state and skip download
-		_ = missingFiles // Log if needed
-		download.FilePath = existingFiles[0]
-		d.updateMetadataAfterPartialDeletion(download, existingFiles)
+// CompletedMatcher recognises <channel>_<message id>_<media id>.<ext> files.
+func (d *Source) CompletedMatcher(rawURL string) func(string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
 		return nil
 	}
-
-	// Create temp directory for this download in incoming directory
-	downloadTempDir := filepath.Join(d.incomingDir, "temp_"+download.ID)
-	if err := os.MkdirAll(downloadTempDir, 0755); err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 || parts[len(parts)-1] == "" {
+		return nil // a channel link, not a message
 	}
-	defer os.RemoveAll(downloadTempDir)
+	id := parts[len(parts)-1]
+	return func(name string) bool {
+		parts := strings.Split(strings.TrimSuffix(name, filepath.Ext(name)), "_")
+		return len(parts) >= 2 && parts[1] == id
+	}
+}
 
-	// Ensure incoming directory exists
-	if err := os.MkdirAll(d.incomingDir, 0755); err != nil {
-		return fmt.Errorf("failed to create incoming directory: %w", err)
+// Download fetches the message's media with tdl, then reads its caption
+// from the message cache or a bounded export.
+func (d *Source) Download(ctx context.Context, job *source.Job) (*source.Result, error) {
+	download := job.Task
+
+	// Refresh channel names for metadata at most every 7 days; failures don't block.
+	d.UpdateChannelListIfNeeded(ctx)
+
+	// A task that already has files in the library (for example one recovered
+	// after a restart) keeps them; files the user deleted are not fetched again.
+	if previous := d.getExistingDownloadedFiles(download); len(previous) > 0 {
+		var remaining []string
+		for _, file := range previous {
+			if source.FileExists(file) {
+				remaining = append(remaining, file)
+			}
+		}
+		if len(remaining) == 0 {
+			return nil, domain.NewNoRetryError(fmt.Errorf("the files from the earlier download were deleted; not downloading them again"))
+		}
+		var meta domain.MediaMetadata
+		_ = json.Unmarshal([]byte(download.Metadata), &meta)
+		return &source.Result{Files: remaining, Meta: &meta}, nil
 	}
 
-	// Build tdl command
-	args := d.buildTDLCommand(download, downloadTempDir)
-
-	// Create default callback if nil
-	if progressCallback == nil {
-		progressCallback = func(output string, percent float64) {}
+	if err := job.Exec(ctx, nil, d.config.TDLBinary, d.buildTDLCommand(download, job.Dir)...); err != nil {
+		return nil, fmt.Errorf("tdl failed: %w", err)
 	}
-
-	// Open per-download log file so parallel downloads don't interleave.
-	downloadLog, err := d.OpenDownloadLogFile(download.ID)
+	files, err := source.MediaFiles(job.Dir)
 	if err != nil {
-		return fmt.Errorf("failed to open log file: %w", err)
+		return nil, fmt.Errorf("find downloaded files: %w", err)
 	}
-	defer downloadLog.Close()
-
-	// Write command header to download log (with proper shell escaping for display)
-	cmdLine := ShellEscapeCommand(d.config.TDLBinary, args...)
-	d.WriteLogHeader(downloadLog, download.ID, cmdLine)
-
-	// Execute tdl with direct file redirect.
-	// CommandContext ensures the process is killed if ctx is cancelled.
-	cmd := exec.CommandContext(ctx, d.config.TDLBinary, args...)
-	cmd.Stdout = downloadLog
-	cmd.Stderr = downloadLog
-
-	// Run command and check exit code
-	err = cmd.Run()
-
-	// Write completion marker and handle result
-	if err != nil {
-		d.WriteLogFooter(downloadLog, false, fmt.Sprintf("tdl failed: %v", err))
-		progressCallback("", -1) // Signal failure
-		return fmt.Errorf("tdl failed: %w", err)
-	}
-
-	// Move files from temp to completed directory
-	// Returns file paths and the actual message ID from the filename
-	files, actualMsgID, err := d.moveDownloadedFiles(downloadTempDir)
-	if err != nil {
-		d.WriteLogFooter(downloadLog, false, fmt.Sprintf("Failed to move files: %v", err))
-		return err
-	}
-
 	if len(files) == 0 {
-		d.WriteLogFooter(downloadLog, false, "No files downloaded")
-		return fmt.Errorf("no files downloaded")
+		return nil, fmt.Errorf("no files downloaded")
 	}
 
-	// Use the actual message ID from the filename if available (more accurate than URL)
-	// This handles cases where tdl downloads a different message than expected
+	// The message ID in tdl's file name is more accurate than the URL's when
+	// tdl resolved the link to a different message.
 	messageURL := download.URL
-	if actualMsgID != "" {
-		channelID := extractTelegramChannel(download.URL)
-		messageURL = fmt.Sprintf("https://t.me/c/%s/%s", channelID, actualMsgID)
+	if actualMsgID := extractMessageIDFromFilename(filepath.Base(files[0])); actualMsgID != "" {
+		messageURL = fmt.Sprintf("https://t.me/c/%s/%s", extractTelegramChannel(download.URL), actualMsgID)
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_actual_message_id",
 				zap.String("download_id", download.ID),
@@ -211,52 +160,21 @@ func (d *TelegramDownloader) Download(ctx context.Context, download *domain.Down
 		}
 	}
 
-	// Extract message metadata.
-	// Prefer cached content, then a bounded export that resolves album captions.
-	// Group/default can still fall back to the full cache-warm path.
+	// Prefer cached content, then a bounded export that resolves album
+	// captions. Group/default can still fall back to the full cache-warm path.
 	channel := extractTelegramChannel(messageURL)
 	msgID := extractTelegramID(messageURL)
-
 	var messageData *TelegramMessageData
 	if download.Mode == domain.ModeSingle {
 		messageData = d.fetchSingleMessageData(ctx, channel, msgID)
-	} else {
-		messageData, err = d.extractMessageContent(ctx, messageURL)
-		if err != nil {
-			if d.eventLogger != nil {
-				d.eventLogger.LogAppError("Failed to extract message content",
-					zap.String("url", messageURL),
-					zap.Error(err))
-			}
-		}
+	} else if messageData, err = d.extractMessageContent(ctx, messageURL); err != nil && d.eventLogger != nil {
+		d.eventLogger.LogAppError("Failed to extract message content", zap.String("url", messageURL), zap.Error(err))
 	}
-
-	// Create metadata for each file using shared message data
-	for _, file := range files {
-		if err := d.createMetadataFile(download.URL, file, messageData); err != nil {
-			if d.eventLogger != nil {
-				d.eventLogger.LogAppError("Failed to create metadata file", zap.String("file", file), zap.Error(err))
-			}
-		}
-	}
-
-	// Update download with file path (use first file if multiple)
-	download.FilePath = files[0]
-
-	// Build full metadata for the download record (includes title, description, uploader)
-	meta := d.buildTelegramMetadata(download.URL, messageData, files)
-	data, _ := json.Marshal(meta.ToMap())
-	download.Metadata = string(data)
-
-	// Log successful completion
-	d.WriteLogFooter(downloadLog, true, fmt.Sprintf("Downloaded: %s", download.FilePath))
-	progressCallback("", 100) // Signal success
-
-	return nil
+	return &source.Result{Files: files, Meta: d.buildTelegramMetadata(download.URL, messageData, nil)}, nil
 }
 
 // tdlBaseArgs returns the common authentication and storage arguments for all tdl commands.
-func (d *TelegramDownloader) tdlBaseArgs() []string {
+func (d *Source) tdlBaseArgs() []string {
 	return []string{
 		"-n", d.config.Profile,
 		"--storage", fmt.Sprintf("type=%s,path=%s", d.config.StorageType, d.config.StoragePath),
@@ -264,7 +182,7 @@ func (d *TelegramDownloader) tdlBaseArgs() []string {
 }
 
 // buildTDLCommand builds the tdl command with appropriate flags
-func (d *TelegramDownloader) buildTDLCommand(download *domain.Download, tempDir string) []string {
+func (d *Source) buildTDLCommand(download *domain.Download, tempDir string) []string {
 	args := append(d.tdlBaseArgs(),
 		"dl",
 		"-u", download.URL,
@@ -315,54 +233,6 @@ func (d *TelegramDownloader) buildTDLCommand(download *domain.Download, tempDir 
 	return args
 }
 
-// moveDownloadedFiles moves files from temp directory to completed directory
-// Returns both the file paths and the extracted message ID from the filename (if found)
-func (d *TelegramDownloader) moveDownloadedFiles(tempDir string) ([]string, string, error) {
-	var movedFiles []string
-
-	// Ensure completed directory exists
-	if err := os.MkdirAll(d.completedDir, 0755); err != nil {
-		return nil, "", fmt.Errorf("failed to create completed directory: %w", err)
-	}
-
-	err := filepath.Walk(tempDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		if !info.IsDir() && IsMediaFile(path) {
-			filename := filepath.Base(path)
-			destPath := filepath.Join(d.completedDir, filename)
-
-			// Move file
-			if err := os.Rename(path, destPath); err != nil {
-				// If rename fails, try copy and delete
-				if err := CopyFile(path, destPath); err != nil {
-					return fmt.Errorf("failed to move file: %w", err)
-				}
-				os.Remove(path)
-			}
-
-			movedFiles = append(movedFiles, destPath)
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		return nil, "", err
-	}
-
-	// Extract actual message ID from the first file's filename
-	// Format: {channel_id}_{message_id}_{media_id}.{ext}
-	actualMsgID := ""
-	if len(movedFiles) > 0 {
-		actualMsgID = extractMessageIDFromFilename(filepath.Base(movedFiles[0]))
-	}
-
-	return movedFiles, actualMsgID, nil
-}
-
 // extractMessageIDFromFilename extracts the message ID from a Telegram downloaded filename
 // Format: {channel_id}_{message_id}_{media_id}.{ext}
 // Example: 3464638440_2685_6086895199301864978.jpg -> returns "2685"
@@ -380,7 +250,7 @@ func extractMessageIDFromFilename(filename string) string {
 // buildTelegramMetadata builds a unified MediaMetadata from Telegram message data.
 // This is the single source of truth for all Telegram metadata — used by both
 // per-file .info.json generation and the download record metadata.
-func (d *TelegramDownloader) buildTelegramMetadata(url string, messageData *TelegramMessageData, files []string) *domain.MediaMetadata {
+func (d *Source) buildTelegramMetadata(url string, messageData *TelegramMessageData, files []string) *domain.MediaMetadata {
 	messageID := extractTelegramID(url)
 	channelID := extractTelegramChannel(url)
 	isPrivateChannel := isPrivateChannelURL(url)
@@ -447,12 +317,6 @@ func (d *TelegramDownloader) buildTelegramMetadata(url string, messageData *Tele
 		ExtractorKey: "Telegram",
 		Files:        files,
 	}
-}
-
-// createMetadataFile creates a per-file .info.json metadata file using WriteInfoJSON.
-func (d *TelegramDownloader) createMetadataFile(url, filePath string, messageData *TelegramMessageData) error {
-	meta := d.buildTelegramMetadata(url, messageData, nil)
-	return WriteInfoJSON(filePath, meta)
 }
 
 // extractHashtags extracts hashtags from message text
@@ -545,7 +409,7 @@ func extractSenderInfo(messageData *TelegramMessageData, channel string) (string
 // resolving grouped message text if the message has no text but belongs to a media group.
 // Strategy: 1) Use grouped_id to find text from other messages in the same album
 //  2. For messages without an album ID, search nearby message IDs (±3).
-func (d *TelegramDownloader) cachedToMessageData(cached *domain.TelegramMessageCache) *TelegramMessageData {
+func (d *Source) cachedToMessageData(cached *domain.TelegramMessageCache) *TelegramMessageData {
 	text := cached.Text
 
 	// If text is empty, try to find it from grouped messages or nearby messages
@@ -569,7 +433,7 @@ func (d *TelegramDownloader) cachedToMessageData(cached *domain.TelegramMessageC
 
 // resolveGroupedText attempts to find message text from grouped messages or nearby messages.
 // Returns the found text, or empty string if nothing found.
-func (d *TelegramDownloader) resolveGroupedText(channelID, messageID, groupedID string) string {
+func (d *Source) resolveGroupedText(channelID, messageID, groupedID string) string {
 	// Strategy 1: Use grouped_id to find text from other messages in the same album
 	if groupedID != "" {
 		grouped, err := d.messageCacheRepo.GetMessagesByGroupedID(channelID, groupedID)
@@ -613,7 +477,7 @@ func (d *TelegramDownloader) resolveGroupedText(channelID, messageID, groupedID 
 // extractMessageContent fetches message content from Telegram using tdl chat export.
 // It prefers cached content and a bounded album export before warming the full cache.
 // ctx is forwarded to all tdl sub-commands so they can be cancelled.
-func (d *TelegramDownloader) extractMessageContent(ctx context.Context, url string) (*TelegramMessageData, error) {
+func (d *Source) extractMessageContent(ctx context.Context, url string) (*TelegramMessageData, error) {
 	channel := extractTelegramChannel(url)
 	messageID := extractTelegramID(url)
 
@@ -705,7 +569,7 @@ func (d *TelegramDownloader) extractMessageContent(ctx context.Context, url stri
 // cache and want to add new messages without re-exporting cached ones.
 // Note: tdl doesn't support date-based filtering via -j flag (it's for journal ID),
 // so we export all messages and filter client-side.
-func (d *TelegramDownloader) exportAndSaveNewMessages(ctx context.Context, channel string, cachedIDs map[string]bool) error {
+func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, cachedIDs map[string]bool) error {
 	// Create temp file for export in incoming directory
 	tempFile := filepath.Join(d.incomingDir, fmt.Sprintf("export_new_%s.json", channel))
 	defer os.Remove(tempFile)
@@ -785,7 +649,7 @@ func (d *TelegramDownloader) exportAndSaveNewMessages(ctx context.Context, chann
 
 // exportAndCacheAllMessages exports ALL messages from a channel and saves them to cache
 // This is used when there's no existing cache for the channel
-func (d *TelegramDownloader) exportAndCacheAllMessages(ctx context.Context, channel string) error {
+func (d *Source) exportAndCacheAllMessages(ctx context.Context, channel string) error {
 	// Create temp file for export in incoming directory
 	tempFile := filepath.Join(d.incomingDir, fmt.Sprintf("export_all_%s.json", channel))
 	defer os.Remove(tempFile)
@@ -882,7 +746,7 @@ func extractSenderName(raw *TelegramRawMessage) string {
 
 // fetchSingleMessageData retrieves a caption from cache or a bounded album export.
 // It never exports the full channel, and preserves cached metadata on export failure.
-func (d *TelegramDownloader) fetchSingleMessageData(ctx context.Context, channel, messageID string) *TelegramMessageData {
+func (d *Source) fetchSingleMessageData(ctx context.Context, channel, messageID string) *TelegramMessageData {
 	var cachedData *TelegramMessageData
 	if d.messageCacheRepo != nil {
 		if cached, err := d.messageCacheRepo.GetMessage(channel, messageID); err == nil && cached != nil {
@@ -914,7 +778,7 @@ func (d *TelegramDownloader) fetchSingleMessageData(ctx context.Context, channel
 // returns the target message with text resolved from the same album. The range
 // includes earlier siblings too, since the caption may precede the requested media.
 // ctx is forwarded so the subprocess is killed if the download is cancelled.
-func (d *TelegramDownloader) exportMessageFromTelegram(ctx context.Context, channel, messageID string, endID int) (*TelegramMessageData, error) {
+func (d *Source) exportMessageFromTelegram(ctx context.Context, channel, messageID string, endID int) (*TelegramMessageData, error) {
 	msgIDInt, err := strconv.Atoi(messageID)
 	if err != nil || msgIDInt < 1 || endID < msgIDInt {
 		return nil, fmt.Errorf("invalid Telegram message range: %s,%d", messageID, endID)
@@ -991,20 +855,9 @@ func (d *TelegramDownloader) exportMessageFromTelegram(ctx context.Context, chan
 	return nil, fmt.Errorf("message %s not found in export range [%s]", messageID, rangeArg)
 }
 
-// parseTDLProgress parses tdl output to extract progress percentage
-func parseTDLProgress(line string) float64 {
-	// Match patterns like: "Downloading: filename.mp4 45.3% (12.34 MB / 27.18 MB) - 1.23 MB/s"
-	tdlProgressRegex := regexp.MustCompile(`([\d.]+)%`)
-	if match := tdlProgressRegex.FindStringSubmatch(line); match != nil {
-		percent, _ := strconv.ParseFloat(match[1], 64)
-		return percent
-	}
-	return -1
-}
-
 // FetchChannelList executes `tdl chat ls` command and parses the output
 // to extract channel ID and name mappings
-func (d *TelegramDownloader) FetchChannelList(ctx context.Context) (map[string]*domain.TelegramChannel, error) {
+func (d *Source) FetchChannelList(ctx context.Context) (map[string]*domain.TelegramChannel, error) {
 	// Build tdl chat ls command
 	args := append(d.tdlBaseArgs(), "chat", "ls")
 
@@ -1168,7 +1021,7 @@ func parseTDLChatLine(line string) *domain.TelegramChannel {
 
 // UpdateChannelListIfNeeded checks if the channel list needs updating and updates it if necessary
 // This should be called before processing Telegram downloads
-func (d *TelegramDownloader) UpdateChannelListIfNeeded(ctx context.Context) error {
+func (d *Source) UpdateChannelListIfNeeded(ctx context.Context) error {
 	if d.channelRepo == nil {
 		return nil // No repository configured, skip
 	}
@@ -1215,7 +1068,7 @@ func (d *TelegramDownloader) UpdateChannelListIfNeeded(ctx context.Context) erro
 
 // GetChannelName retrieves the channel name for a given channel ID from the repository
 // Returns the channelID as fallback if not found or if repository is not configured
-func (d *TelegramDownloader) GetChannelName(channelID string) string {
+func (d *Source) GetChannelName(channelID string) string {
 	if d.channelRepo == nil {
 		return channelID
 	}
@@ -1238,7 +1091,7 @@ func (d *TelegramDownloader) GetChannelName(channelID string) string {
 
 // getExistingDownloadedFiles extracts the list of downloaded files from the download's metadata
 // Returns an empty slice if no metadata exists or metadata is invalid
-func (d *TelegramDownloader) getExistingDownloadedFiles(download *domain.Download) []string {
+func (d *Source) getExistingDownloadedFiles(download *domain.Download) []string {
 	if download.Metadata == "" {
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_metadata_empty",
@@ -1283,33 +1136,6 @@ func (d *TelegramDownloader) getExistingDownloadedFiles(download *domain.Downloa
 	return files
 }
 
-// checkFilesExist checks if the given file paths exist on disk
-// Returns (true, nil) if all files exist
-// Returns (false, missingFiles) if some files are missing
-func (d *TelegramDownloader) checkFilesExist(files []string) (allExist bool, missingFiles []string) {
-	allExist = true
-	for _, file := range files {
-		if _, err := os.Stat(file); os.IsNotExist(err) {
-			allExist = false
-			missingFiles = append(missingFiles, file)
-		}
-	}
-	return allExist, missingFiles
-}
-
-// updateMetadataAfterPartialDeletion updates the download metadata to remove deleted files
-func (d *TelegramDownloader) updateMetadataAfterPartialDeletion(download *domain.Download, remainingFiles []string) {
-	metadata := map[string]interface{}{
-		"url":      download.URL,
-		"platform": download.Platform,
-		"mode":     download.Mode,
-		"files":    remainingFiles,
-		"note":     "Some files were deleted by user after download",
-	}
-	data, _ := json.Marshal(metadata)
-	download.Metadata = string(data)
-}
-
 // metadataKeys returns the keys of a metadata map for diagnostic logging
 func metadataKeys(m map[string]interface{}) []string {
 	keys := make([]string, 0, len(m))
@@ -1321,7 +1147,7 @@ func metadataKeys(m map[string]interface{}) []string {
 
 // FetchCaption retrieves fresh message/album text without downloading media or
 // accepting a stale cache hit. The caller serializes access to the tdl session.
-func (d *TelegramDownloader) FetchCaption(ctx context.Context, messageURL string) (string, error) {
+func (d *Source) FetchCaption(ctx context.Context, messageURL string) (string, error) {
 	if err := d.Validate(messageURL); err != nil {
 		return "", err
 	}

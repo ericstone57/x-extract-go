@@ -1,6 +1,8 @@
-package infrastructure
+package threads
 
 import (
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,24 +12,33 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
 
-func TestThreadsDownloaderValidate(t *testing.T) {
-	downloader := NewThreadsDownloader("/tmp/incoming", "/tmp/completed", "/tmp/cookies", "/tmp/logs", nil)
-
-	assert.NoError(t, downloader.Validate("https://www.threads.com/@zuck/post/DPWi9M6kfdo"))
-	assert.Error(t, downloader.Validate("https://www.threads.com/@zuck"))
-	assert.Error(t, downloader.Validate("https://instagram.com/p/abc123"))
-	assert.Equal(t, domain.PlatformThreads, downloader.Platform())
+func TestThreadsSourceValidateAndMatch(t *testing.T) {
+	s := New("/tmp/cookies")
+	assert.NoError(t, s.Validate("https://www.threads.com/@zuck/post/DPWi9M6kfdo"))
+	assert.Error(t, s.Validate("https://www.threads.com/@zuck"))
+	for raw, want := range map[string]bool{
+		"https://www.threads.com/@zuck/post/DPWi9M6kfdo": true,
+		"https://threads.net/@zuck":                      true,
+		"https://instagram.com/p/abc123":                 false,
+	} {
+		u, _ := url.Parse(raw)
+		assert.Equal(t, want, s.Match(u), raw)
+	}
+	assert.Equal(t, domain.PlatformThreads, s.Platform())
+	match := s.CompletedMatcher("https://www.threads.com/@zuck/post/DPWi9M6kfdo")
+	assert.True(t, match("threads_DPWi9M6kfdo_01.jpg"))
+	assert.False(t, match("threads_other_01.jpg"))
 }
 
-func TestThreadsDownloaderResolveCookieFile(t *testing.T) {
+func TestThreadsCookieHeaderUsesThreadsCookies(t *testing.T) {
 	tmpDir := t.TempDir()
 	cookiePath := filepath.Join(tmpDir, "threads.com", "default.cookie")
 	require.NoError(t, os.MkdirAll(filepath.Dir(cookiePath), 0755))
-	require.NoError(t, os.WriteFile(cookiePath, []byte("# Netscape HTTP Cookie File\n"), 0644))
+	require.NoError(t, os.WriteFile(cookiePath, []byte(".threads.net\tTRUE\t/\tTRUE\t1893456000\tsessionid\tabc\n"), 0644))
 
-	downloader := NewThreadsDownloader("/tmp/incoming", "/tmp/completed", tmpDir, "/tmp/logs", nil)
-
-	assert.Equal(t, cookiePath, downloader.resolveCookieFile())
+	req, _ := http.NewRequest(http.MethodGet, "https://www.threads.net/@zuck/post/x", nil)
+	New(tmpDir).addCookieHeader(req)
+	assert.Equal(t, "sessionid=abc", req.Header.Get("Cookie"))
 }
 
 func TestCookiesForHost(t *testing.T) {

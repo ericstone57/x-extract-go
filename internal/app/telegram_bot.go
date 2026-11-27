@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -205,7 +206,7 @@ func (b *TelegramBotController) handleCallbackQuery(ctx context.Context, callbac
 }
 
 func (b *TelegramBotController) addLinksFromText(ctx context.Context, chatID int64, text string) error {
-	urls := extractURLs(text)
+	urls := ExtractURLs(text)
 	return b.addLinks(ctx, chatID, urls)
 }
 
@@ -218,16 +219,11 @@ func (b *TelegramBotController) addLinks(ctx context.Context, chatID int64, urls
 	}
 	state := botPanelState{View: "batch"}
 	for _, rawURL := range urls {
-		platform := domain.DetectPlatform(rawURL)
-		if platform == "" {
+		d, err := b.queueMgr.Submit(SubmitRequest{URL: rawURL})
+		if errors.Is(err, ErrInvalidLink) {
 			state.Notice += "Unsupported link: " + truncateText(rawURL, 120) + "\n"
 			continue
 		}
-		mode := domain.ModeDefault
-		if platform == domain.PlatformTelegram {
-			mode = domain.ModeGroup
-		}
-		d, err := b.queueMgr.AddDownload(rawURL, platform, mode, "")
 		if err != nil {
 			state.Notice += "Could not add link: " + truncateText(err.Error(), 160) + "\n"
 			continue
@@ -477,7 +473,9 @@ func parseTelegramResponse(resp *http.Response) error {
 	return nil
 }
 
-func extractURLs(text string) []string {
+// ExtractURLs returns the distinct http(s) links in text, without trailing
+// punctuation, in order of appearance.
+func ExtractURLs(text string) []string {
 	matches := urlPattern.FindAllString(text, -1)
 	if len(matches) == 0 {
 		return nil
@@ -507,10 +505,10 @@ func extractMessageURLs(message telegramMessage) []string {
 		seen[cleaned] = true
 		urls = append(urls, cleaned)
 	}
-	for _, rawURL := range extractURLs(message.Text) {
+	for _, rawURL := range ExtractURLs(message.Text) {
 		add(rawURL)
 	}
-	for _, rawURL := range extractURLs(message.Caption) {
+	for _, rawURL := range ExtractURLs(message.Caption) {
 		add(rawURL)
 	}
 	for _, rawURL := range extractEntityURLs(message.Text, message.Entities) {

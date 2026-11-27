@@ -30,7 +30,7 @@ type telegramAPICall struct {
 }
 
 func TestExtractURLsTrimsPunctuationAndDedupes(t *testing.T) {
-	urls := extractURLs("Look https://x.com/a/status/1, and https://x.com/a/status/1. plus https://example.com/path)")
+	urls := ExtractURLs("Look https://x.com/a/status/1, and https://x.com/a/status/1. plus https://example.com/path)")
 
 	require.Equal(t, []string{
 		"https://x.com/a/status/1",

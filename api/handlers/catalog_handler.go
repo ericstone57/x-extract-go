@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -9,10 +10,15 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
 
-type CatalogHandler struct{ repo domain.CatalogRepository }
+type CatalogHandler struct {
+	repo      domain.CatalogRepository
+	platforms []domain.Platform
+}
 
-func NewCatalogHandler(repo domain.CatalogRepository) *CatalogHandler {
-	return &CatalogHandler{repo: repo}
+// NewCatalogHandler serves task and file history. platforms are the values
+// the platform filter accepts.
+func NewCatalogHandler(repo domain.CatalogRepository, platforms []domain.Platform) *CatalogHandler {
+	return &CatalogHandler{repo: repo, platforms: platforms}
 }
 func (h *CatalogHandler) query(c *gin.Context) (domain.CatalogQuery, bool) {
 	q := domain.CatalogQuery{Search: strings.TrimSpace(c.Query("search")), Platform: c.Query("platform"), View: c.Query("view"), Cursor: c.Query("cursor"), TaskID: c.Query("task_id"), Limit: 50}
@@ -32,7 +38,7 @@ func (h *CatalogHandler) query(c *gin.Context) (domain.CatalogQuery, bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "query is too long"})
 		return q, false
 	}
-	if q.Platform != "" && !domain.ValidatePlatform(domain.Platform(q.Platform)) {
+	if q.Platform != "" && !slices.Contains(h.platforms, domain.Platform(q.Platform)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown source"})
 		return q, false
 	}

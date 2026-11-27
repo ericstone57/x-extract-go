@@ -9,13 +9,14 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/source"
 	"go.uber.org/zap"
 )
 
 // DownloadManager manages download operations
 type DownloadManager struct {
 	repo               domain.DownloadRepository
-	downloaders        map[domain.Platform]domain.Downloader
+	sources            *source.Registry
 	notifier           *infrastructure.NotificationService
 	config             *domain.DownloadConfig
 	logger             *zap.Logger
@@ -28,7 +29,7 @@ type DownloadManager struct {
 // NewDownloadManager creates a new download manager
 func NewDownloadManager(
 	repo domain.DownloadRepository,
-	downloaders map[domain.Platform]domain.Downloader,
+	sources *source.Registry,
 	notifier *infrastructure.NotificationService,
 	config *domain.DownloadConfig,
 	logger *zap.Logger,
@@ -37,13 +38,13 @@ func NewDownloadManager(
 	// This allows different platforms to download in parallel,
 	// while serializing downloads within the same platform
 	platformSemaphores := make(map[domain.Platform]chan struct{})
-	for platform := range downloaders {
+	for _, platform := range sources.Platforms() {
 		platformSemaphores[platform] = make(chan struct{}, 1)
 	}
 
 	return &DownloadManager{
 		repo:               repo,
-		downloaders:        downloaders,
+		sources:            sources,
 		notifier:           notifier,
 		config:             config,
 		logger:             logger,
@@ -130,9 +131,8 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 	// Send notification
 	dm.notifier.NotifyDownloadStarted(download.URL, download.Platform)
 
-	// Get appropriate downloader
-	downloader, ok := dm.downloaders[download.Platform]
-	if !ok {
+	src := dm.sources.Get(download.Platform)
+	if src == nil {
 		err := fmt.Errorf("no downloader for platform: %s", download.Platform)
 		download.MarkFailed(err)
 		dm.repo.Update(download)
@@ -169,7 +169,15 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 		}
 
 		// Perform download — dlCtx cancellation kills the subprocess immediately.
-		err := downloader.Download(dlCtx, download, nil)
+		outcome, err := source.Run(dlCtx, src, download, source.Dirs{
+			Incoming:  dm.config.IncomingDir(),
+			Completed: dm.config.CompletedDir(),
+			Logs:      dm.config.LogsDir(),
+		})
+		if outcome != nil { // also set for partial downloads that still fail
+			download.FilePath = outcome.Files[0]
+			download.Metadata = outcome.Metadata
+		}
 		if err == nil {
 			// Success
 			download.MarkCompleted(download.FilePath)

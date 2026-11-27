@@ -23,6 +23,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/binmanager"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 var (
@@ -98,34 +99,11 @@ var addCmd = &cobra.Command{
 		mode, _ := cmd.Flags().GetString("mode")
 		explicitPlatform, _ := cmd.Flags().GetString("platform")
 
-		xURLType := domain.DetectXURLType(url)
-		igURLType := domain.DetectInstagramURLType(url)
-		threadsURLType := domain.DetectThreadsURLType(url)
-
-		// Reject --timeline on single tweet URLs (yt-dlp is always used for single tweets)
-		if timelineFlag && xURLType == domain.XURLTypeSingle {
-			fmt.Fprintf(os.Stderr, "Error: --timeline is only for account/media timeline URLs, not single tweets.\n")
-			os.Exit(1)
-		}
-
-		// Resolve platform — explicit --platform wins; otherwise auto-detect
+		// The server picks the platform from the URL (X timelines already go
+		// to gallery-dl); --timeline only forces gallery-dl for other links.
 		platform := explicitPlatform
-		if platform == "" {
-			switch {
-			case xURLType == domain.XURLTypeTimeline || timelineFlag:
-				platform = string(domain.PlatformGallery)
-			case igURLType != "":
-				platform = string(domain.PlatformInstagram)
-			case threadsURLType != "":
-				platform = string(domain.PlatformThreads)
-			default:
-				platform = string(domain.DetectPlatform(url))
-			}
-		}
-
-		// Warn if user forced --platform x on a timeline (yt-dlp doesn't handle timelines well)
-		if domain.Platform(platform) == domain.PlatformX && xURLType == domain.XURLTypeTimeline {
-			fmt.Fprintf(os.Stderr, "Note: %s looks like an account timeline. gallery-dl may work better (use --timeline).\n", url)
+		if platform == "" && timelineFlag {
+			platform = string(domain.PlatformGallery)
 		}
 
 		payload := map[string]string{
@@ -809,7 +787,7 @@ func scanForEagleItems(completedDir string) ([]*domain.EagleItem, int) {
 			continue
 		}
 		filePath := filepath.Join(completedDir, f.Name())
-		if !infrastructure.IsMediaFile(filePath) {
+		if !source.IsMediaFile(filePath) {
 			continue
 		}
 
@@ -943,7 +921,7 @@ func moveImportedFile(mediaPath, importedDir string, importLog *infrastructure.I
 			continue // file doesn't exist
 		}
 		dst := filepath.Join(importedDir, filepath.Base(src))
-		if err := infrastructure.MoveFile(src, dst); err != nil {
+		if err := source.MoveFile(src, dst); err != nil {
 			writeEagleImportStderr(importLog, "  Warning: failed to move %s: %v\n", filepath.Base(src), err)
 		}
 	}
@@ -1688,7 +1666,7 @@ func init() {
 
 	addCmd.Flags().StringP("mode", "m", "", "Download mode (single, group, default)")
 	addCmd.Flags().StringP("platform", "p", "", "Platform (x, telegram, instagram, threads, gallery)")
-	addCmd.Flags().BoolVar(&timelineFlag, "timeline", false, "Use gallery-dl for account/media timeline URLs (auto-detected if omitted)")
+	addCmd.Flags().BoolVar(&timelineFlag, "timeline", false, "Force gallery-dl (X account and media timelines use it automatically)")
 	addCmd.Flags().StringArrayVar(&filterFlags, "filter", nil, "gallery-dl option in key=value form, e.g. --filter retweets=false (can repeat)")
 	listCmd.Flags().StringP("status", "s", "", "Filter by status")
 	logsCmd.Flags().BoolP("json", "j", false, "Output in JSON format")

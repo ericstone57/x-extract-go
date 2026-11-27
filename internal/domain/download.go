@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -136,151 +135,11 @@ func (d *Download) IsProcessing() bool {
 	return d.Status == StatusProcessing
 }
 
-// platformDef holds the URL prefixes that identify a platform.
-// PlatformGallery has no prefixes — it is the catch-all fallback.
-// To add a new platform: define its constant above and add an entry here.
-type platformDef struct {
-	URLPrefixes []string
-}
-
-var platformRegistry = map[Platform]platformDef{
-	PlatformX:         {URLPrefixes: []string{"https://x.com", "https://twitter.com"}},
-	PlatformTelegram:  {URLPrefixes: []string{"https://t.me"}},
-	PlatformInstagram: {URLPrefixes: []string{"https://www.instagram.com", "https://instagram.com"}},
-	PlatformThreads:   {URLPrefixes: []string{"https://www.threads.com", "https://threads.com", "https://www.threads.net", "https://threads.net"}},
-	PlatformGallery:   {}, // fallback — matches any http/https URL not claimed above
-}
-
-// PlatformURLPrefixes is derived from platformRegistry for backward compatibility.
-var PlatformURLPrefixes = func() map[string]Platform {
-	m := make(map[string]Platform)
-	for p, def := range platformRegistry {
-		for _, prefix := range def.URLPrefixes {
-			m[prefix] = p
-		}
-	}
-	return m
-}()
-
-// ValidPlatforms is derived from platformRegistry for backward compatibility.
-var ValidPlatforms = func() map[Platform]bool {
-	m := make(map[Platform]bool)
-	for p := range platformRegistry {
-		m[p] = true
-	}
-	return m
-}()
-
-// DetectPlatform detects the platform from a URL using platformRegistry.
-// Any HTTP/HTTPS URL not matched by a specific prefix falls back to gallery-dl.
-func DetectPlatform(url string) Platform {
-	for p, def := range platformRegistry {
-		for _, prefix := range def.URLPrefixes {
-			if strings.HasPrefix(url, prefix) {
-				return p
-			}
-		}
-	}
-	if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
-		return PlatformGallery
-	}
-	return ""
-}
-
-// ValidatePlatform checks if a platform is valid using platformRegistry.
-func ValidatePlatform(platform Platform) bool {
-	_, ok := platformRegistry[platform]
-	return ok
-}
-
 // ValidateMode checks if a download mode is valid
 func ValidateMode(mode DownloadMode) bool {
 	return mode == ModeDefault || mode == ModeSingle || mode == ModeGroup
 }
 
 // MetadataKeyGalleryFilters is the JSON key used to store gallery-dl filter options
-// in Download.Metadata. Both queue_manager (writer) and GalleryDownloader (reader) use this.
+// in Download.Metadata. QueueManager.Submit writes it; the gallery-dl source reads it.
 const MetadataKeyGalleryFilters = "gallerydl_filters"
-
-// XURLType represents the type of X/Twitter URL
-type XURLType string
-
-const (
-	XURLTypeSingle   XURLType = "single"
-	XURLTypeTimeline XURLType = "timeline"
-)
-
-// InstagramURLType represents the type of Instagram URL
-type InstagramURLType string
-
-const (
-	InstagramURLTypePost    InstagramURLType = "post"    // Single post, reel, or IGTV (/p/, /reel/, /reels/, /tv/)
-	InstagramURLTypeAccount InstagramURLType = "account" // User profile / account timeline
-)
-
-// ThreadsURLType represents the type of Threads URL.
-type ThreadsURLType string
-
-const (
-	ThreadsURLTypePost    ThreadsURLType = "post"    // Single Threads post (/@user/post/{shortcode})
-	ThreadsURLTypeAccount ThreadsURLType = "account" // User profile / account page
-)
-
-// DetectInstagramURLType returns InstagramURLTypePost for individual content URLs
-// (/p/, /reel/, /reels/, /tv/) and InstagramURLTypeAccount for profile/account URLs.
-// Returns "" for non-Instagram URLs.
-func DetectInstagramURLType(url string) InstagramURLType {
-	if !strings.HasPrefix(url, "https://www.instagram.com/") &&
-		!strings.HasPrefix(url, "https://instagram.com/") {
-		return ""
-	}
-	path := url
-	if idx := strings.IndexByte(path, '?'); idx >= 0 {
-		path = path[:idx]
-	}
-	for _, segment := range []string{"/p/", "/reel/", "/reels/", "/tv/"} {
-		if strings.Contains(path, segment) {
-			return InstagramURLTypePost
-		}
-	}
-	return InstagramURLTypeAccount
-}
-
-// DetectThreadsURLType returns ThreadsURLTypePost for individual post URLs
-// (/@user/post/{shortcode}) and ThreadsURLTypeAccount for profile/account URLs.
-// Returns "" for non-Threads URLs.
-func DetectThreadsURLType(url string) ThreadsURLType {
-	if !strings.HasPrefix(url, "https://www.threads.com/") &&
-		!strings.HasPrefix(url, "https://threads.com/") &&
-		!strings.HasPrefix(url, "https://www.threads.net/") &&
-		!strings.HasPrefix(url, "https://threads.net/") {
-		return ""
-	}
-	path := url
-	if idx := strings.IndexByte(path, '?'); idx >= 0 {
-		path = path[:idx]
-	}
-	if strings.Contains(path, "/post/") {
-		return ThreadsURLTypePost
-	}
-	return ThreadsURLTypeAccount
-}
-
-// DetectXURLType returns XURLTypeSingle for tweet URLs, XURLTypeTimeline for
-// account/profile URLs, and "" for non-X URLs.
-// Strips query string before checking path to avoid /status/ false positives.
-func DetectXURLType(url string) XURLType {
-	if !strings.HasPrefix(url, "https://x.com/") &&
-		!strings.HasPrefix(url, "https://twitter.com/") {
-		return ""
-	}
-	// Strip query string before checking path
-	path := url
-	if idx := strings.IndexByte(path, '?'); idx >= 0 {
-		path = path[:idx]
-	}
-	if strings.Contains(path, "/status/") {
-		return XURLTypeSingle
-	}
-	return XURLTypeTimeline
-}

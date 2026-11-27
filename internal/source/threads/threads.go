@@ -1,8 +1,8 @@
-package infrastructure
+// Package threads downloads media from Threads post pages.
+package threads
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -15,19 +15,14 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"github.com/yourusername/x-extract-go/pkg/logger"
-	"go.uber.org/zap"
+	"github.com/yourusername/x-extract-go/internal/source"
 	htmlparser "golang.org/x/net/html"
 )
 
-// ThreadsDownloader downloads media from public Threads post pages.
-type ThreadsDownloader struct {
-	DownloadLogger
-	incomingDir  string
-	completedDir string
-	cookiesDir   string
-	eventLogger  *logger.MultiLogger
-	httpClient   *http.Client
+// Source downloads media from public Threads post pages without external tools.
+type Source struct {
+	cookiesDir string
+	httpClient *http.Client
 }
 
 type threadsPageMetadata struct {
@@ -37,131 +32,76 @@ type threadsPageMetadata struct {
 	MediaURLs   []string
 }
 
-// NewThreadsDownloader creates a downloader for Threads post URLs.
-func NewThreadsDownloader(incomingDir, completedDir, cookiesDir, logsDir string, eventLogger *logger.MultiLogger) *ThreadsDownloader {
-	return &ThreadsDownloader{
-		DownloadLogger: DownloadLogger{LogsDir: logsDir},
-		incomingDir:    incomingDir,
-		completedDir:   completedDir,
-		cookiesDir:     cookiesDir,
-		eventLogger:    eventLogger,
-		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
-		},
-	}
+// New returns the Threads source.
+func New(cookiesDir string) *Source {
+	return &Source{cookiesDir: cookiesDir, httpClient: &http.Client{Timeout: 60 * time.Second}}
 }
 
-func (d *ThreadsDownloader) Platform() domain.Platform {
-	return domain.PlatformThreads
+func (s *Source) Platform() domain.Platform { return domain.PlatformThreads }
+
+func (s *Source) Match(u *url.URL) bool {
+	return source.HostIs(u, "threads.com", "threads.net")
 }
 
-func (d *ThreadsDownloader) Validate(rawURL string) error {
-	if domain.DetectThreadsURLType(rawURL) != domain.ThreadsURLTypePost {
-		return fmt.Errorf("unsupported Threads URL: %s (expected /@user/post/{shortcode})", rawURL)
+// Validate accepts post pages only; profiles have no single post to save.
+func (s *Source) Validate(rawURL string) error {
+	if extractThreadsShortcode(rawURL) == "" {
+		return fmt.Errorf("Threads support currently expects a post URL (/@user/post/{shortcode}): %s", rawURL)
 	}
 	return nil
 }
 
-func (d *ThreadsDownloader) Download(ctx context.Context, download *domain.Download, progressCallback domain.DownloadProgressCallback) error {
-	if err := d.Validate(download.URL); err != nil {
-		return err
-	}
-	if progressCallback == nil {
-		progressCallback = func(output string, percent float64) {}
-	}
-
-	downloadDir := filepath.Join(d.incomingDir, "threads-"+download.ID)
-	if err := os.MkdirAll(downloadDir, 0755); err != nil {
-		return fmt.Errorf("failed to create download directory: %w", err)
-	}
-	defer os.RemoveAll(downloadDir)
-
-	downloadLog, err := d.OpenDownloadLogFile(download.ID)
+func (s *Source) Download(ctx context.Context, job *source.Job) (*source.Result, error) {
+	job.Logf("$ threads-native %s", job.Task.URL)
+	job.Logf("[threads] fetching page metadata")
+	pageHTML, err := s.fetchPage(ctx, job.Task.URL)
 	if err != nil {
-		return fmt.Errorf("failed to open log file: %w", err)
+		return nil, err
 	}
-	defer downloadLog.Close()
-
-	d.WriteLogHeader(downloadLog, download.ID, fmt.Sprintf("threads-native %s", download.URL))
-	fmt.Fprintln(downloadLog, "[threads] fetching page metadata")
-	progressCallback("fetching Threads page", 5)
-
-	pageHTML, err := d.fetchPage(ctx, download.URL)
+	page, err := extractThreadsPageMetadata(pageHTML)
 	if err != nil {
-		d.WriteLogFooter(downloadLog, false, err.Error())
-		progressCallback("", -1)
-		return err
+		return nil, err
 	}
-
-	meta, err := extractThreadsPageMetadata(pageHTML)
-	if err != nil {
-		d.WriteLogFooter(downloadLog, false, err.Error())
-		progressCallback("", -1)
-		return err
+	if page.Canonical == "" {
+		page.Canonical = job.Task.URL
 	}
-	if meta.Canonical == "" {
-		meta.Canonical = download.URL
+	if len(page.MediaURLs) == 0 {
+		return nil, fmt.Errorf("no downloadable media found on Threads page")
 	}
-	if len(meta.MediaURLs) == 0 {
-		err := fmt.Errorf("no downloadable media found on Threads page")
-		d.WriteLogFooter(downloadLog, false, err.Error())
-		progressCallback("", -1)
-		return err
-	}
-
-	completedFiles := make([]string, 0, len(meta.MediaURLs))
-	for i, mediaURL := range meta.MediaURLs {
-		percent := 10 + float64(i)*80/float64(len(meta.MediaURLs))
-		progressCallback(fmt.Sprintf("downloading media %d/%d", i+1, len(meta.MediaURLs)), percent)
-		fmt.Fprintf(downloadLog, "[threads] downloading %s\n", mediaURL)
-
-		filePath, err := d.downloadMedia(ctx, mediaURL, downloadDir, download.URL, i)
+	files := make([]string, 0, len(page.MediaURLs))
+	for i, mediaURL := range page.MediaURLs {
+		job.Logf("[threads] downloading %s", mediaURL)
+		file, err := s.downloadMedia(ctx, mediaURL, job.Dir, job.Task.URL, i)
 		if err != nil {
-			d.WriteLogFooter(downloadLog, false, err.Error())
-			progressCallback("", -1)
-			return err
+			return nil, err
 		}
-
-		completedPath, err := d.moveMediaToCompleted(filePath)
-		if err != nil {
-			d.WriteLogFooter(downloadLog, false, err.Error())
-			progressCallback("", -1)
-			return err
-		}
-		completedFiles = append(completedFiles, completedPath)
+		files = append(files, file)
 	}
-
-	mediaMeta := buildThreadsMediaMetadata(download.URL, meta, completedFiles)
-	data, err := json.Marshal(mediaMeta.ToMap())
-	if err != nil {
-		d.WriteLogFooter(downloadLog, false, fmt.Sprintf("failed to marshal metadata: %v", err))
-		progressCallback("", -1)
-		return err
-	}
-	download.Metadata = string(data)
-	download.FilePath = completedFiles[0]
-
-	for _, file := range completedFiles {
-		if err := WriteInfoJSON(file, mediaMeta); err != nil && d.eventLogger != nil {
-			d.eventLogger.LogAppError("Failed to write Threads metadata", zap.Error(err))
-		}
-	}
-
-	d.WriteLogFooter(downloadLog, true, fmt.Sprintf("Downloaded: %s", download.FilePath))
-	progressCallback("", 100)
-	return nil
+	return &source.Result{Files: files, Meta: buildThreadsMediaMetadata(job.Task.URL, page, files)}, nil
 }
 
-func (d *ThreadsDownloader) fetchPage(ctx context.Context, rawURL string) (string, error) {
+// CompletedMatcher recognises threads_<shortcode>_<n>.<ext> files.
+func (s *Source) CompletedMatcher(rawURL string) func(string) bool {
+	code := extractThreadsShortcode(rawURL)
+	if code == "" {
+		return nil
+	}
+	return func(name string) bool {
+		parts := strings.Split(strings.TrimSuffix(name, filepath.Ext(name)), "_")
+		return len(parts) >= 3 && parts[0] == "threads" && parts[1] == code
+	}
+}
+
+func (s *Source) fetchPage(ctx context.Context, rawURL string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("create Threads request: %w", err)
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	d.addCookieHeader(req)
+	s.addCookieHeader(req)
 
-	resp, err := d.httpClient.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch Threads page: %w", err)
 	}
@@ -178,7 +118,7 @@ func (d *ThreadsDownloader) fetchPage(ctx context.Context, rawURL string) (strin
 	return string(body), nil
 }
 
-func (d *ThreadsDownloader) downloadMedia(ctx context.Context, mediaURL, downloadDir, pageURL string, index int) (string, error) {
+func (s *Source) downloadMedia(ctx context.Context, mediaURL, downloadDir, pageURL string, index int) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("create media request: %w", err)
@@ -186,7 +126,7 @@ func (d *ThreadsDownloader) downloadMedia(ctx context.Context, mediaURL, downloa
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 	req.Header.Set("Referer", pageURL)
 
-	resp, err := d.httpClient.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download Threads media: %w", err)
 	}
@@ -201,7 +141,7 @@ func (d *ThreadsDownloader) downloadMedia(ctx context.Context, mediaURL, downloa
 	if shortcode == "" {
 		shortcode = "post"
 	}
-	filename := SanitizeFilename(fmt.Sprintf("threads_%s_%02d%s", shortcode, index+1, ext))
+	filename := source.SanitizeFilename(fmt.Sprintf("threads_%s_%02d%s", shortcode, index+1, ext))
 	filePath := filepath.Join(downloadDir, filename)
 
 	out, err := os.Create(filePath)
@@ -216,38 +156,13 @@ func (d *ThreadsDownloader) downloadMedia(ctx context.Context, mediaURL, downloa
 	return filePath, nil
 }
 
-func (d *ThreadsDownloader) moveMediaToCompleted(filePath string) (string, error) {
-	if err := os.MkdirAll(d.completedDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create completed directory: %w", err)
-	}
-
-	destPath := filepath.Join(d.completedDir, filepath.Base(filePath))
-	if err := MoveFile(filePath, destPath); err != nil {
-		return "", err
-	}
-	return destPath, nil
-}
-
-func (d *ThreadsDownloader) resolveCookieFile() string {
-	if d.cookiesDir == "" {
-		return ""
-	}
-	candidate := filepath.Join(d.cookiesDir, "threads.com", "default.cookie")
-	if FileExists(candidate) {
-		return candidate
-	}
-	return ""
-}
-
-func (d *ThreadsDownloader) addCookieHeader(req *http.Request) {
-	cookieFile := d.resolveCookieFile()
-	if cookieFile == "" || req.URL == nil {
+func (s *Source) addCookieHeader(req *http.Request) {
+	cookieFile := source.CookieFile(s.cookiesDir, req.URL.String())
+	if cookieFile == "" {
 		return
 	}
-
-	cookieHeader := cookiesForHost(cookieFile, req.URL.Hostname())
-	if cookieHeader != "" {
-		req.Header.Set("Cookie", cookieHeader)
+	if header := cookiesForHost(cookieFile, req.URL.Hostname()); header != "" {
+		req.Header.Set("Cookie", header)
 	}
 }
 
@@ -415,7 +330,7 @@ func dedupeHTTPURLs(values []string) []string {
 func mediaExtension(rawURL, contentType string) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		ext := strings.ToLower(filepath.Ext(u.Path))
-		if MediaExtensions[ext] {
+		if source.MediaExtensions[ext] {
 			return ext
 		}
 	}

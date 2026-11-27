@@ -125,9 +125,8 @@ type TelegramConfig struct {
 
 // TwitterConfig contains Twitter/X-specific configuration
 type TwitterConfig struct {
-	CookieFile    string `mapstructure:"cookie_file"`
-	YTDLPBinary   string `mapstructure:"ytdlp_binary"`
-	WriteMetadata bool   `mapstructure:"write_metadata"`
+	CookieFile  string `mapstructure:"cookie_file"`
+	YTDLPBinary string `mapstructure:"ytdlp_binary"`
 }
 
 // GalleryDLConfig contains gallery-dl specific configuration
@@ -290,9 +289,8 @@ func DefaultConfig() *Config {
 			Takeout:     false,
 		},
 		Twitter: TwitterConfig{
-			CookieFile:    filepath.Join(baseDir, "cookies", "x.com", "default.cookie"),
-			YTDLPBinary:   "yt-dlp",
-			WriteMetadata: true,
+			CookieFile:  filepath.Join(baseDir, "cookies", "x.com", "default.cookie"),
+			YTDLPBinary: "yt-dlp",
 		},
 		GalleryDL: GalleryDLConfig{
 			GalleryDLBinary:   "gallery-dl",

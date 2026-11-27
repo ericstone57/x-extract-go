@@ -44,7 +44,7 @@ func (dm *DownloadManager) RefreshCaption(ctx context.Context, id string) (*Capt
 	if download.Platform != domain.PlatformTelegram || download.Status != domain.StatusCompleted {
 		return nil, ErrCaptionTaskIneligible
 	}
-	fetcher, ok := dm.downloaders[domain.PlatformTelegram].(captionFetcher)
+	fetcher, ok := dm.sources.Get(domain.PlatformTelegram).(captionFetcher)
 	if !ok {
 		return nil, fmt.Errorf("Telegram caption retrieval is unavailable")
 	}

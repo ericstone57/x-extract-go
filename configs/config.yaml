@@ -141,15 +141,12 @@ twitter:
   # Path to yt-dlp binary
   ytdlp_binary: yt-dlp
 
-  # Write metadata alongside downloads
-  write_metadata: true
-
 # Gallery-dl settings (catch-all downloader for 100+ sites)
 gallerydl:
   # Path to gallery-dl binary
   gallerydl_binary: gallery-dl
 
-  # Write metadata alongside downloads
+  # Ask gallery-dl for post metadata (captions, authors, dates)
   write_metadata: true
 
   # HTTP retries inside gallery-dl. Keep bounded to avoid long retry loops.

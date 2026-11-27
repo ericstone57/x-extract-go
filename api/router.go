@@ -108,7 +108,7 @@ func SetupRouterWithConfig(
 		}
 
 		// Bounded catalog endpoints keep history separate from file availability.
-		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog())
+		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog(), queueMgr.Platforms())
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
 		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 5 * time.Second}), filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))

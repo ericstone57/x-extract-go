@@ -159,9 +159,14 @@ x-extract-go/
 ├── configs/               # Reference config.yaml
 ├── deployments/docker/    # Dockerfile, docker-compose
 ├── internal/
-│   ├── app/               # Services (QueueManager, DownloadManager, ConfigLoader)
+│   ├── app/               # Services (QueueManager.Submit, DownloadManager, ConfigLoader); sources.go registers platforms
 │   ├── domain/            # Models, config, repository interfaces, telegram models
-│   └── infrastructure/    # Downloaders, SQLite repo, notifications, shell utils
+│   ├── source/            # Platform plugin contract (Source, Registry, Run) and shared file/exec helpers
+│   │   ├── x/             # X/Twitter posts via yt-dlp (photo-only posts fall back to gallery-dl)
+│   │   ├── telegram/      # Telegram messages via tdl, with caption cache
+│   │   ├── threads/       # Threads posts via plain HTTP
+│   │   └── gallery/       # gallery-dl: catch-all, X timelines, and Instagram (gallery.ForSites)
+│   └── infrastructure/    # SQLite repo, Eagle client, notifications, binmanager, import log
 ├── pkg/logger/            # MultiLogger, LoggerAdapter, LogReader
 └── web-dashboard/         # Next.js frontend (embedded via go:embed)
 ```
@@ -179,3 +184,19 @@ x-extract-go/
 7. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
 8. **Cancellation**: Downloads support cancellation with checks at multiple processing points
 9. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
+10. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
+11. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
+
+---
+
+## Adding a Platform
+
+1. Create `internal/source/<name>/` with a type implementing `source.Source`:
+   - `Platform()` returns its name (add a `domain.Platform` constant).
+   - `Match(u)` claims its URLs (use `source.HostIs`).
+   - `Download(ctx, job)` writes media into `job.Dir` (use `job.Exec` for tools, `job.Logf` for notes) and returns the files plus a `domain.MediaMetadata`.
+   - Optionally `Validate(url)` to reject URLs it matches but cannot download, and `CompletedMatcher(url)` if its file names carry the post ID.
+2. Register it in `internal/app/sources.go` before the gallery-dl catch-all.
+3. Put any settings in its own config section and pass them to its constructor.
+
+Nothing else (queue, dashboard, bot, Eagle import) needs to change.

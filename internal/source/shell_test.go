@@ -1,4 +1,4 @@
-package infrastructure
+package source
 
 import (
 	"testing"
@@ -193,5 +193,98 @@ func TestIsShellSpecialChar(t *testing.T) {
 	normalChars := "abcABC123_-./:@=+"
 	for _, c := range normalChars {
 		assert.False(t, isShellSpecialChar(c), "Expected '%c' to NOT be a special char", c)
+	}
+}
+
+func TestShellEscape(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "simple path",
+			input:    "/tmp/simple/path",
+			expected: "/tmp/simple/path",
+		},
+		{
+			name:     "path with spaces",
+			input:    "/tmp/path with spaces",
+			expected: "'/tmp/path with spaces'",
+		},
+		{
+			name:     "path with single quote",
+			input:    "/tmp/path'with'quote",
+			expected: "'/tmp/path'\"'\"'with'\"'\"'quote'",
+		},
+		{
+			name:     "path with special chars",
+			input:    "/tmp/path$with$special",
+			expected: "'/tmp/path$with$special'",
+		},
+		{
+			name:     "path with backtick",
+			input:    "/tmp/path`with`backtick",
+			expected: "'/tmp/path`with`backtick'",
+		},
+		{
+			name:     "empty string",
+			input:    "",
+			expected: "''",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ShellEscape(tt.input)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestShellEscapeCommand(t *testing.T) {
+	tests := []struct {
+		name     string
+		binary   string
+		args     []string
+		contains []string
+	}{
+		{
+			name:   "simple command",
+			binary: "yt-dlp",
+			args:   []string{"--version"},
+			contains: []string{
+				"yt-dlp --version",
+			},
+		},
+		{
+			name:   "path with spaces",
+			binary: "yt-dlp",
+			args:   []string{"-P", "/tmp/path with spaces", "https://x.com/user/status/123"},
+			contains: []string{
+				"yt-dlp",
+				"-P",
+				"'/tmp/path with spaces'",
+				"https://x.com/user/status/123",
+			},
+		},
+		{
+			name:   "cookie file with special chars",
+			binary: "yt-dlp",
+			args:   []string{"--cookies", "/tmp/my cookies/cookies.txt"},
+			contains: []string{
+				"--cookies",
+				"'/tmp/my cookies/cookies.txt'",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ShellEscapeCommand(tt.binary, tt.args...)
+			for _, expected := range tt.contains {
+				assert.Contains(t, result, expected)
+			}
+		})
 	}
 }
