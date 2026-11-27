@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -322,69 +321,4 @@ func (lr *LogReader) GetDownloadProgress(downloadID string) (*ParsedProgress, er
 	}
 
 	return nil, nil
-}
-
-// TailLogs tails a log file and sends new entries to a channel
-func (lr *LogReader) TailLogs(category LogCategory, entryChan chan<- LogEntry, stopChan <-chan struct{}) error {
-	logPath := lr.GetTodayLogPath(category)
-	isRaw := isRawTextCategory(category)
-
-	// Open file
-	file, err := os.Open(logPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Wait for file to be created
-			time.Sleep(1 * time.Second)
-			return lr.TailLogs(category, entryChan, stopChan)
-		}
-		return err
-	}
-	defer file.Close()
-
-	// Seek to end of file
-	file.Seek(0, io.SeekEnd)
-
-	reader := bufio.NewReader(file)
-
-	for {
-		select {
-		case <-stopChan:
-			return nil
-		default:
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				if err == io.EOF {
-					// No more data, wait a bit
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				return err
-			}
-
-			// Parse and send entry
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-
-			var entry LogEntry
-			if isRaw {
-				// Raw text format (download logs)
-				entry = lr.parseRawLogLine(line, category)
-			} else {
-				// JSON format (queue, error logs)
-				if err := json.Unmarshal([]byte(line), &entry); err != nil {
-					entry = LogEntry{
-						Timestamp: time.Now().Format(time.RFC3339),
-						Level:     "info",
-						Message:   line,
-						Category:  string(category),
-					}
-				}
-				entry.Category = string(category)
-			}
-
-			entryChan <- entry
-		}
-	}
 }

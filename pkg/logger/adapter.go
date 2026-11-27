@@ -36,10 +36,10 @@ func (la *LoggerAdapter) GetMultiLogger() *MultiLogger {
 	return la.multiLogger
 }
 
-// GetSingleLogger returns a single logger for backward compatibility
-// Uses the error logger as the general-purpose logger
+// GetSingleLogger returns the general application logger. It records every
+// message at the configured level and also copies errors to the error log.
 func (la *LoggerAdapter) GetSingleLogger() *zap.Logger {
-	return la.multiLogger.Error()
+	return la.multiLogger.App()
 }
 
 // GetLogsDir returns the logs directory path

@@ -23,21 +23,27 @@ func NewLogHandler(logsDir string) *LogHandler {
 	}
 }
 
+// logCategories lists the log files the API may read. download and stderr
+// are raw text; app, queue and error are JSON.
+var logCategories = []string{"app", "download", "stderr", "queue", "error"}
+
+// logCategory validates a category path parameter, replying 400 if unknown.
+func logCategory(c *gin.Context, name string) (logger.LogCategory, bool) {
+	for _, known := range logCategories {
+		if name == known {
+			return logger.LogCategory(name), true
+		}
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "invalid category"})
+	return "", false
+}
+
 // GetLogs handles GET /api/v1/logs/:category
 func (h *LogHandler) GetLogs(c *gin.Context) {
 	categoryStr := c.Param("category")
 
-	// Validate category - download and stderr are raw text, queue and error are JSON
-	category := logger.LogCategory(categoryStr)
-	validCategories := map[string]bool{
-		"download": true,
-		"stderr":   true,
-		"queue":    true,
-		"error":    true,
-	}
-
-	if !validCategories[string(category)] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid category"})
+	category, ok := logCategory(c, categoryStr)
+	if !ok {
 		return
 	}
 
@@ -80,8 +86,10 @@ func (h *LogHandler) GetLogs(c *gin.Context) {
 
 // SearchLogs handles GET /api/v1/logs/:category/search
 func (h *LogHandler) SearchLogs(c *gin.Context) {
-	categoryStr := c.Param("category")
-	category := logger.LogCategory(categoryStr)
+	category, ok := logCategory(c, c.Param("category"))
+	if !ok {
+		return
+	}
 
 	query := c.Query("q")
 	if query == "" {
@@ -124,16 +132,7 @@ func (h *LogHandler) SearchLogs(c *gin.Context) {
 
 // GetCategories handles GET /api/v1/logs/categories
 func (h *LogHandler) GetCategories(c *gin.Context) {
-	categories := []string{
-		"download",
-		"stderr",
-		"queue",
-		"error",
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"categories": categories,
-	})
+	c.JSON(http.StatusOK, gin.H{"categories": logCategories})
 }
 
 // GetDownloadProgress handles GET /api/v1/downloads/:id/progress
@@ -208,8 +207,10 @@ func (h *LogHandler) GetDownloadLog(c *gin.Context) {
 
 // ExportLogs handles GET /api/v1/logs/:category/export
 func (h *LogHandler) ExportLogs(c *gin.Context) {
-	categoryStr := c.Param("category")
-	category := logger.LogCategory(categoryStr)
+	category, ok := logCategory(c, c.Param("category"))
+	if !ok {
+		return
+	}
 
 	dateStr := c.Query("date")
 	var date time.Time

@@ -290,7 +290,7 @@ Get available log categories.
 **Response:** `200 OK`
 ```json
 {
-  "categories": ["general", "web-access", "queue", "download-progress", "error"]
+  "categories": ["app", "download", "stderr", "queue", "error"]
 }
 ```
 

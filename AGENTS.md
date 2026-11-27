@@ -123,7 +123,7 @@ const (
 
 ### Logging
 - Use `pkg/logger/MultiLogger` for topic-based structured logging (always enabled)
-- Log categories: `queue` (JSON), `error` (JSON), `download` (raw text), `stderr` (raw text)
+- Log categories: `app` (JSON, configured level), `queue` (JSON), `error` (JSON, errors only), `download` (raw text), `stderr` (raw text)
 - Date-based files: `{category}-YYYYMMDD.log` in `$base_dir/logs/`
 - `LoggerAdapter` wraps MultiLogger for backward compatibility with `*zap.Logger`
 - Request context logging via middleware
@@ -152,7 +152,7 @@ const (
 x-extract-go/
 ├── api/                    # HTTP handlers, router, middleware
 │   ├── router.go          # Routes + embedded dashboard
-│   └── handlers/          # download, log, log_websocket handlers
+│   └── handlers/          # download, file, catalog, log handlers
 ├── cmd/
 │   ├── server/main.go     # Server entrypoint (daemon mode)
 │   └── cli/               # CLI commands (auto-starts server)
