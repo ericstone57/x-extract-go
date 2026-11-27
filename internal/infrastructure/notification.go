@@ -42,10 +42,20 @@ func (n *NotificationService) Send(title, message string) error {
 	}
 }
 
+// osascriptArgs passes title and message as script arguments, never as
+// script source, so text from a URL cannot change what the script does.
+func osascriptArgs(title, message string) []string {
+	return []string{
+		"-e", "on run argv",
+		"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+		"-e", "end run",
+		title, message,
+	}
+}
+
 // sendOSAScript sends notification using macOS osascript
 func (n *NotificationService) sendOSAScript(title, message string) error {
-	script := fmt.Sprintf(`display notification "%s" with title "%s"`, message, title)
-	cmd := exec.Command("osascript", "-e", script)
+	cmd := exec.Command("osascript", osascriptArgs(title, message)...)
 
 	if err := cmd.Run(); err != nil {
 		n.logger.Error("Failed to send notification",

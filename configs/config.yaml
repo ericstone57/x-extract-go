@@ -19,7 +19,8 @@ remote:
   # This can stay false when Telegram is the only remote interface.
   enabled: false
 
-  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param
+  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param.
+  # Required whenever server.host is not localhost/127.0.0.1/::1.
   auth_token: ""
 
   # Optional public base URL used by clients when displaying shareable links

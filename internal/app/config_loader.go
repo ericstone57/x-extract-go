@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,7 +155,8 @@ remote:
   # This can stay false if Telegram is the only remote interface.
   enabled: false
 
-  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param
+  # Bearer token accepted in Authorization, X-Remote-Token, cookie, or token query param.
+  # Required whenever server.host is not localhost/127.0.0.1/::1.
   auth_token: ""
 
   # Optional public base URL used by clients when displaying shareable links
@@ -456,6 +458,9 @@ func validateConfig(config *domain.Config) error {
 	if config.Remote.Enabled && config.Remote.AuthToken == "" {
 		return fmt.Errorf("remote auth token is required when remote.enabled is true")
 	}
+	if !isLoopbackHost(config.Server.Host) && strings.TrimSpace(config.Remote.AuthToken) == "" {
+		return fmt.Errorf("remote.auth_token is required when server.host (%q) is reachable beyond this machine", config.Server.Host)
+	}
 
 	if config.Remote.MaxPreviewSize <= 0 {
 		config.Remote.MaxPreviewSize = 200 * 1024 * 1024
@@ -497,7 +502,7 @@ func validateConfig(config *domain.Config) error {
 		config.Eagle.MaxRetries = 3
 	}
 	if config.Eagle.ImportedSubdir == "" {
-		config.Eagle.ImportedSubdir = "imported"
+		config.Eagle.ImportedSubdir = domain.DefaultImportedSubdir
 	}
 
 	return nil
@@ -666,4 +671,14 @@ func GenerateDefaultConfig() ([]byte, error) {
 	}
 
 	return os.ReadFile(tmpFile.Name())
+}
+
+// isLoopbackHost reports whether host only accepts connections from this machine.
+func isLoopbackHost(host string) bool {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

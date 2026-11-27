@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,7 +48,7 @@ func NewTelegramShortcutHandler(queueMgr *app.QueueManager, config *domain.Remot
 // SendMessage handles POST /bot<TOKEN>/sendMessage with Telegram-style form fields.
 func (h *TelegramShortcutHandler) SendMessage(c *gin.Context) {
 	token := c.Param("token")
-	if strings.TrimSpace(h.config.TelegramBotToken) == "" || token != h.config.TelegramBotToken {
+	if strings.TrimSpace(h.config.TelegramBotToken) == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.config.TelegramBotToken)) != 1 {
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"ok":          false,
 			"description": "Unauthorized",
