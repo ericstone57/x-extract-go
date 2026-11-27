@@ -7,7 +7,13 @@
 
 server:
   host: 0.0.0.0
-  port: 9091
+  # Must match the container port in Dockerfile and docker-compose.yml.
+  port: 8080
+
+remote:
+  # Required: the server listens beyond loopback inside the container, so it
+  # refuses to start without a token. Generate one with: openssl rand -hex 32
+  auth_token: ""
 
 download:
   # Base directory for all downloads and data

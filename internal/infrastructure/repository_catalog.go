@@ -94,7 +94,7 @@ func (r *SQLiteDownloadRepository) migrateCatalog() error {
 		}
 		if err := r.db.Transaction(func(tx *gorm.DB) error {
 			for _, d := range batch {
-				if err := syncCatalog(tx, &d); err != nil {
+				if err := r.syncCatalog(tx, &d); err != nil {
 					return err
 				}
 			}
@@ -106,7 +106,11 @@ func (r *SQLiteDownloadRepository) migrateCatalog() error {
 	return nil
 }
 
-func syncCatalog(tx *gorm.DB, d *domain.Download) error {
+func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download) error {
+	imported := r.ImportedSubdir
+	if imported == "" {
+		imported = domain.DefaultImportedSubdir
+	}
 	var meta domain.MediaMetadata
 	_ = json.Unmarshal([]byte(d.Metadata), &meta)
 	var paths struct {
@@ -142,7 +146,7 @@ func syncCatalog(tx *gorm.DB, d *domain.Download) error {
 			if d.CompletedAt != nil {
 				rec.RecordedAt = *d.CompletedAt
 			}
-			for _, candidate := range []string{path, filepath.Join(filepath.Dir(path), "imported", filepath.Base(path))} {
+			for _, candidate := range []string{path, filepath.Join(filepath.Dir(path), imported, filepath.Base(path))} {
 				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 					size := info.Size()
 					rec.Size = &size
@@ -215,7 +219,7 @@ func (r *SQLiteDownloadRepository) syncCatalogID(tx *gorm.DB, id string) error {
 	if err := tx.Omit("process_log").First(&d, "id = ?", id).Error; err != nil {
 		return err
 	}
-	return syncCatalog(tx, &d)
+	return r.syncCatalog(tx, &d)
 }
 
 type catalogCursor struct {
@@ -357,6 +361,6 @@ func (r *SQLiteDownloadRepository) AddFileDestination(id string, dest domain.Fil
 		} else if err != nil {
 			return err
 		}
-		return syncCatalog(tx, &task)
+		return r.syncCatalog(tx, &task)
 	})
 }

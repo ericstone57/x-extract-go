@@ -34,6 +34,7 @@ func NewFileHandler(
 	logger *zap.Logger,
 ) *FileHandler {
 	fileManifest := app.NewFileManifestService(completedDir, incomingDir)
+	fileManifest.ImportedSubdir = eagleConfig.ImportedSubdir
 	fileManifest.SetEagleAPI(eagleConfig.APIEndpoint, eagleConfig.APIToken)
 	return &FileHandler{
 		queueMgr:     queueMgr,

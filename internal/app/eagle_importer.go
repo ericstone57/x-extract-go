@@ -36,6 +36,7 @@ type EagleImporter struct {
 func NewEagleImporter(config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *zap.Logger) *EagleImporter {
 	api := eagle.NewClient(config.APIEndpoint, config.APIToken, &http.Client{Timeout: 30 * time.Second})
 	manifest := NewFileManifestService(completedDir, incomingDir)
+	manifest.ImportedSubdir = config.ImportedSubdir
 	manifest.SetEagleClient(api)
 	return &EagleImporter{
 		config:       config,

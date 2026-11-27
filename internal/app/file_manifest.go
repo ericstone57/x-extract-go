@@ -23,8 +23,11 @@ import (
 type FileManifestService struct {
 	completedDir string
 	incomingDir  string
-	eagleAPI     *eagle.Client
-	lookupSlot   chan struct{}
+	// ImportedSubdir is the Eagle import folder under completedDir
+	// (config eagle.imported_subdir); empty means the default.
+	ImportedSubdir string
+	eagleAPI       *eagle.Client
+	lookupSlot     chan struct{}
 }
 
 // NewFileManifestService creates a completed-file manifest resolver.
@@ -222,10 +225,14 @@ func (s *FileManifestService) importedCandidate(path string) string {
 	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
 		return ""
 	}
-	if strings.HasPrefix(rel, "imported"+string(filepath.Separator)) {
+	imported := s.ImportedSubdir
+	if imported == "" {
+		imported = domain.DefaultImportedSubdir
+	}
+	if strings.HasPrefix(rel, imported+string(filepath.Separator)) {
 		return ""
 	}
-	return filepath.Join(absCompletedDir, "imported", filepath.Base(path))
+	return filepath.Join(absCompletedDir, imported, filepath.Base(path))
 }
 
 type eagleManifestItem struct {

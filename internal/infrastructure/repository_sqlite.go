@@ -16,6 +16,9 @@ import (
 // SQLiteDownloadRepository implements DownloadRepository and TelegramChannelRepository using SQLite
 type SQLiteDownloadRepository struct {
 	db *gorm.DB
+	// ImportedSubdir is the Eagle import folder next to completed files
+	// (config eagle.imported_subdir); empty means the default.
+	ImportedSubdir string
 }
 
 // NewSQLiteDownloadRepository creates a new SQLite repository
@@ -50,7 +53,7 @@ func (r *SQLiteDownloadRepository) Create(download *domain.Download) error {
 		if err := tx.Create(download).Error; err != nil {
 			return err
 		}
-		return syncCatalog(tx, download)
+		return r.syncCatalog(tx, download)
 	})
 }
 

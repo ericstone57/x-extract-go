@@ -142,6 +142,7 @@ func runServer() {
 		log.Fatal("Failed to initialize repository", zap.Error(err))
 	}
 	defer repo.Close()
+	repo.ImportedSubdir = config.Eagle.ImportedSubdir
 
 	// Initialize notification service
 	notifier := infrastructure.NewNotificationService(&config.Notification, log)
@@ -223,6 +224,7 @@ func runServer() {
 	queueMgr := app.NewQueueManager(repo, downloadMgr, &config.Queue, multiLog, config.Download.CompletedDir())
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
+	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir
 	fileManifest.SetEagleAPI(config.Eagle.APIEndpoint, config.Eagle.APIToken)
 
 	// Start queue manager

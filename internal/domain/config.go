@@ -170,6 +170,10 @@ type LoggingConfig struct {
 	OutputPath string `mapstructure:"output_path"` // stdout, stderr, or file path
 }
 
+// DefaultImportedSubdir is where completed files move after an Eagle import,
+// relative to the completed directory.
+const DefaultImportedSubdir = "imported"
+
 // IsDocker detects if running inside a Docker container
 func IsDocker() bool {
 	// Check for .dockerenv file
@@ -309,7 +313,7 @@ func DefaultConfig() *Config {
 			MaxRetries:     3,
 			AutoImport:     false,
 			MoveOnSuccess:  true,
-			ImportedSubdir: "imported",
+			ImportedSubdir: DefaultImportedSubdir,
 		},
 		Notification: NotificationConfig{
 			Enabled: true,
