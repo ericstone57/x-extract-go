@@ -5,8 +5,9 @@
  */
 
 // Eagle Web API v2 item/add: each item is {url, name, website, tags, annotation};
-// Eagle downloads the URL itself (replaces v1 item/addFromURLs).
-const EAGLE_API_URL = 'http://localhost:41595/api/v2/item/add?token=YOUR_EAGLE_API_TOKEN';
+// Eagle downloads the URL itself (replaces v1 item/addFromURLs). Eagle accepts
+// requests from this machine without an API token, so none is stored here.
+const EAGLE_API_URL = 'http://localhost:41595/api/v2/item/add';
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type !== 'saveToEagle') return false;

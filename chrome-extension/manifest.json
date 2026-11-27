@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X-Extract Downloader",
-  "version": "1.2.28",
+  "version": "1.2.29",
   "description": "One-click download button on X.com, Instagram, and Threads posts — sends to your local x-extract-go server.",
   "background": {
     "service_worker": "background.js"
