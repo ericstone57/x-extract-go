@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -344,4 +346,54 @@ func createTestZip(t *testing.T, archivePath, fileName string, content []byte) {
 	require.NoError(t, err)
 	_, err = w.Write(content)
 	require.NoError(t, err)
+}
+
+// fakeGalleryDLPackage writes a gallery_dl package whose main echoes its args.
+func fakeGalleryDLPackage(t *testing.T, binDir string) string {
+	t.Helper()
+	pkgDir := filepath.Join(binDir, "gallery-dl-pkg")
+	require.NoError(t, os.MkdirAll(filepath.Join(pkgDir, "gallery_dl"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "gallery_dl", "__init__.py"),
+		[]byte("import sys\ndef main():\n    print('ok', *sys.argv[1:])\n    return 0\n"), 0644))
+	return pkgDir
+}
+
+func TestGalleryDLShimUsesPython3FromPath(t *testing.T) {
+	python3, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	binDir := t.TempDir()
+	shimPath := filepath.Join(binDir, "gallery-dl")
+	require.NoError(t, os.WriteFile(shimPath, []byte(galleryDLShim(fakeGalleryDLPackage(t, binDir))), 0755))
+	assert.NotContains(t, galleryDLShim("/pkg"), python3)
+
+	cmd := exec.Command(shimPath, "--version", "a b")
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(python3)+":/usr/bin:/bin")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Equal(t, "ok --version a b\n", string(out))
+}
+
+func TestRepairGalleryDLShim(t *testing.T) {
+	binDir := t.TempDir()
+	shimPath := filepath.Join(binDir, "gallery-dl")
+	stale := "#!/bin/sh\nexec \"/gone/.pyenv/shims/python3\" -c 'pass' \"$@\"\n"
+
+	// Without a managed package the file is someone else's; leave it.
+	require.NoError(t, os.WriteFile(shimPath, []byte(stale), 0755))
+	repairGalleryDLShim(binDir)
+	got, _ := os.ReadFile(shimPath)
+	assert.Equal(t, stale, string(got))
+
+	pkgDir := fakeGalleryDLPackage(t, binDir)
+	resolved, err := ResolveBinary("gallery-dl", "gallery-dl", binDir, true)
+	require.NoError(t, err)
+	if runtime.GOOS == "darwin" && resolved == shimPath { // the managed macOS launcher is repaired on lookup
+		got, _ = os.ReadFile(shimPath)
+		assert.Equal(t, galleryDLShim(pkgDir), string(got))
+	}
+	repairGalleryDLShim(binDir)
+	got, _ = os.ReadFile(shimPath)
+	assert.Equal(t, galleryDLShim(pkgDir), string(got))
 }

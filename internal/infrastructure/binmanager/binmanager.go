@@ -80,7 +80,7 @@ var KnownTools = map[string]ToolSpec{
 	// gallery-dl releases ship `gallery-dl.bin` (Linux, x86_64) and
 	// `gallery-dl.exe` (Windows). macOS has no pre-built binary, so we
 	// install via pip3 into a managed package directory and write a shim
-	// at <binDir>/gallery-dl that execs `python3 -m gallery_dl`. See
+	// at <binDir>/gallery-dl that runs it with python3. See
 	// installGalleryDLViaPip below.
 	"gallery-dl": {
 		Name:       "gallery-dl",
@@ -139,6 +139,9 @@ func ResolveBinary(toolName, configPath, binDir string, preferManaged bool) (str
 		managedPath += ".exe"
 	}
 	if _, err := os.Stat(managedPath); err == nil {
+		if spec.Name == "gallery-dl" && runtime.GOOS == "darwin" {
+			repairGalleryDLShim(binDir)
+		}
 		return managedPath, nil
 	}
 
@@ -256,15 +259,14 @@ func ResolveOrInstall(toolName, configPath, binDir, version string, autoInstall,
 
 // installGalleryDLViaPip installs gallery-dl on macOS using pip3. The package
 // is installed into <binDir>/gallery-dl-pkg and a wrapper shim is written at
-// <binDir>/gallery-dl that execs `python3 -m gallery_dl`. Requires pip3 and
-// python3 to be on PATH (standard on modern macOS / any pyenv install).
+// <binDir>/gallery-dl that runs it with python3. Requires pip3 and python3 to
+// be on PATH.
 func installGalleryDLViaPip(version, binDir string) (string, error) {
 	pip3, err := exec.LookPath("pip3")
 	if err != nil {
 		return "", fmt.Errorf("gallery-dl install on macOS requires pip3 on PATH — install Python 3 (e.g. `brew install python3`) and retry")
 	}
-	python3, err := exec.LookPath("python3")
-	if err != nil {
+	if _, err := exec.LookPath("python3"); err != nil {
 		return "", fmt.Errorf("gallery-dl install on macOS requires python3 on PATH")
 	}
 
@@ -294,12 +296,33 @@ func installGalleryDLViaPip(version, binDir string) (string, error) {
 	}
 
 	shimPath := filepath.Join(binDir, "gallery-dl")
-	shim := fmt.Sprintf("#!/bin/sh\nexec %q -c 'import sys; sys.path.insert(0, %q); from gallery_dl import main; sys.exit(main())' \"$@\"\n",
-		python3, pkgDir)
-	if err := os.WriteFile(shimPath, []byte(shim), 0755); err != nil {
+	if err := os.WriteFile(shimPath, []byte(galleryDLShim(pkgDir)), 0755); err != nil {
 		return "", fmt.Errorf("write gallery-dl shim: %w", err)
 	}
 	return shimPath, nil
+}
+
+// galleryDLShim is the launcher for the pip-installed package in pkgDir. It
+// runs whichever python3 is on PATH when it starts rather than the one used
+// at install time, because gallery-dl is pure Python and version-managed
+// interpreters (pyenv, mise, Homebrew) move or disappear on upgrade.
+func galleryDLShim(pkgDir string) string {
+	return fmt.Sprintf("#!/bin/sh\nexec python3 -c 'import sys; sys.path.insert(0, %q); from gallery_dl import main; sys.exit(main())' \"$@\"\n", pkgDir)
+}
+
+// repairGalleryDLShim rewrites a launcher written by an older version, which
+// hard-coded the absolute python3 path and broke when that path went away.
+// It leaves the file alone when there is no managed package next to it.
+func repairGalleryDLShim(binDir string) {
+	pkgDir := filepath.Join(binDir, "gallery-dl-pkg")
+	if _, err := os.Stat(pkgDir); err != nil {
+		return
+	}
+	shimPath := filepath.Join(binDir, "gallery-dl")
+	want := galleryDLShim(pkgDir)
+	if got, err := os.ReadFile(shimPath); err == nil && string(got) != want {
+		_ = os.WriteFile(shimPath, []byte(want), 0755)
+	}
 }
 
 // resolveVersion resolves "latest" to the actual tag name from GitHub.
