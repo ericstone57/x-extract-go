@@ -229,14 +229,24 @@ x-extract-cli retry <download-id>
 # Cancel download
 x-extract-cli cancel <download-id>
 
-# Import completed files into Eagle App
+# Import completed downloads that are not in Eagle yet
 x-extract-cli eagle-import
 
-# Preview Eagle imports without changing files
+# List them without importing
 x-extract-cli eagle-import --dry-run
+
+# Fill missing Telegram captions from the message cache
+x-extract-cli regenerate-metadata --dry-run
 ```
 
-`x-extract-cli eagle-import` appends a daily log to `$base_dir/logs/import-YYYYMMDD.log`.
+The CLI is a client of the server: these commands call its API (starting the
+server if needed), so the database and Eagle are only ever written by the
+server. Use `--server` and `--token` to drive a server on another machine.
+
+`x-extract-cli eagle-import` imports tasks the same way automatic import does
+and records their Eagle item IDs. It only picks tasks with no Eagle record whose
+files are all still in `completed/`; files already moved to `completed/imported/`
+are never sent again. Each task's import appends to `$base_dir/logs/import-YYYYMMDD.log`.
 Set `eagle.auto_import: true` to import each newly completed download
 automatically. The server checks Eagle's local API (Web API v2, `/api/v2`,
 Eagle 4.0 build 21 or later) first and skips import when Eagle is not

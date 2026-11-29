@@ -185,6 +185,7 @@ x-extract-go/
 4. **Multi-logger**: Topic-based logs always enabled in `$base_dir/logs/{topic}-YYYYMMDD.log`
 5. **Embedded dashboard**: Next.js static export embedded via `go:embed`
 6. **Daemon mode**: Server forks to background with `-server-mode` flag; CLI auto-starts server
+6a. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login) and `eagle-rename` (Eagle library maintenance) run locally
 7. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
 8. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
 9. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"

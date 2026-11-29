@@ -281,6 +281,16 @@ Retry a failed download.
 }
 ```
 
+### Maintenance
+
+#### POST /api/v1/eagle/import-pending
+
+Imports completed tasks that have no Eagle record and whose files are all still at the top of `completed/` (files in the imported subfolder are never sent again). Body `{"dry_run": true}` only lists them. The response lists the tasks (`pending`) and, for a real run, `imported`, `failed` and `errors`. The request lasts until the imports finish.
+
+#### POST /api/v1/maintenance/telegram-captions
+
+Fills empty captions of completed Telegram downloads from the message cache, in the `.info.json` sidecars (`sidecars`) and task metadata (`tasks`). Body `{"dry_run": true}` reports without writing.
+
 ### Events
 
 #### GET /api/v1/events

@@ -108,6 +108,10 @@ func SetupRouterWithConfig(
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
 
+		// Maintenance jobs, run by the CLI (x-extract eagle-import, regenerate-metadata).
+		v1.POST("/eagle/import-pending", downloadHandler.ImportPendingToEagle)
+		v1.POST("/maintenance/telegram-captions", downloadHandler.RepairTelegramCaptions)
+
 		// Task changes as server-sent events, so the dashboard need not poll.
 		v1.GET("/events", handlers.NewEventsHandler(bus).Stream)
 

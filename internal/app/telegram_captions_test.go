@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 // --- extractChannelIDFromFilename tests ---
@@ -45,7 +46,7 @@ func TestExtractChannelIDFromFilename_DifferentChannelID(t *testing.T) {
 
 // --- resolveMessageText tests ---
 
-func setupTestRepoForCLI(t *testing.T) (*infrastructure.SQLiteDownloadRepository, func()) {
+func setupCaptionCacheRepo(t *testing.T) (*infrastructure.SQLiteDownloadRepository, func()) {
 	t.Helper()
 	tmpDir, err := os.MkdirTemp("", "cli-test-*")
 	require.NoError(t, err)
@@ -62,7 +63,7 @@ func setupTestRepoForCLI(t *testing.T) (*infrastructure.SQLiteDownloadRepository
 }
 
 func TestResolveMessageText_DirectLookup(t *testing.T) {
-	repo, cleanup := setupTestRepoForCLI(t)
+	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()
 
 	// Save a message with text
@@ -75,7 +76,7 @@ func TestResolveMessageText_DirectLookup(t *testing.T) {
 }
 
 func TestResolveMessageText_GroupedResolution(t *testing.T) {
-	repo, cleanup := setupTestRepoForCLI(t)
+	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()
 
 	// Simulate grouped messages: 1906 has no text, 1907 has text, same group
@@ -89,7 +90,7 @@ func TestResolveMessageText_GroupedResolution(t *testing.T) {
 }
 
 func TestResolveMessageText_NearbyFallback(t *testing.T) {
-	repo, cleanup := setupTestRepoForCLI(t)
+	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()
 
 	// Message 50 has no text and no grouped ID, but nearby message 52 has text
@@ -103,7 +104,7 @@ func TestResolveMessageText_NearbyFallback(t *testing.T) {
 }
 
 func TestResolveMessageText_NoTextFound(t *testing.T) {
-	repo, cleanup := setupTestRepoForCLI(t)
+	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()
 
 	// Message exists but no text anywhere nearby
@@ -116,7 +117,7 @@ func TestResolveMessageText_NoTextFound(t *testing.T) {
 }
 
 func TestResolveMessageText_MessageNotInCache(t *testing.T) {
-	repo, cleanup := setupTestRepoForCLI(t)
+	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()
 
 	// No messages in cache at all
@@ -164,4 +165,39 @@ func TestExtractIDsFromDownload_NonTelegramURL(t *testing.T) {
 	channelID, msgID := extractIDsFromDownload(dl, metadata)
 	assert.Equal(t, "", channelID)
 	assert.Equal(t, "", msgID)
+}
+
+func TestRepairTelegramCaptionsFillsSidecarsAndTasks(t *testing.T) {
+	repo, cleanup := setupCaptionCacheRepo(t)
+	defer cleanup()
+	config := &domain.DownloadConfig{BaseDir: t.TempDir()}
+	require.NoError(t, os.MkdirAll(config.CompletedDir(), 0755))
+	require.NoError(t, repo.SaveMessages([]domain.TelegramMessageCache{{ChannelID: "123", MessageID: "100", Text: "Caption"}}))
+
+	sidecar := filepath.Join(config.CompletedDir(), "123_100_a.info.json")
+	require.NoError(t, os.WriteFile(sidecar, []byte(`{"description":""}`), 0644))
+	task := domain.NewDownload("https://t.me/c/123/100", domain.PlatformTelegram, domain.ModeDefault)
+	task.MarkCompleted(filepath.Join(config.CompletedDir(), "123_100_a.mp4"))
+	task.Metadata = `{"description":"","files":["` + task.FilePath + `"]}`
+	require.NoError(t, repo.Create(task))
+	dm := NewDownloadManager(repo, nil, config, logger.Nop())
+
+	dry, err := dm.RepairTelegramCaptions(true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"123_100_a.info.json"}, dry.Sidecars)
+	assert.Equal(t, []string{task.ID}, dry.Tasks)
+	data, _ := os.ReadFile(sidecar)
+	assert.JSONEq(t, `{"description":""}`, string(data), "a dry run changes nothing")
+
+	_, err = dm.RepairTelegramCaptions(false)
+	require.NoError(t, err)
+	data, _ = os.ReadFile(sidecar)
+	assert.JSONEq(t, `{"description":"Caption"}`, string(data))
+	saved, _ := repo.FindByID(task.ID)
+	assert.Contains(t, saved.Metadata, `"description":"Caption"`)
+
+	again, err := dm.RepairTelegramCaptions(false)
+	require.NoError(t, err)
+	assert.Empty(t, again.Sidecars, "captions already present are left alone")
+	assert.Empty(t, again.Tasks)
 }
