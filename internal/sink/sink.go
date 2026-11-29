@@ -19,5 +19,7 @@ type Sink interface {
 	Name() string
 	// Deliver sends the task's files. It must be safe to call from several
 	// goroutines; a sink that needs exclusive access serializes internally.
+	// ctx has no deadline: a sink bounds its own work, so that time spent
+	// waiting for its turn does not count against it.
 	Deliver(ctx context.Context, task *domain.Download) error
 }

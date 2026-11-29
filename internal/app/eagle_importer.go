@@ -56,9 +56,13 @@ func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig
 // Name implements sink.Sink.
 func (i *EagleImporter) Name() string { return "eagle" }
 
+// deliverTimeout bounds one automatic import. It counts from when the
+// import starts, not from the wait for an import or backfill in progress.
+const deliverTimeout = 10 * time.Minute
+
 // Deliver implements sink.Sink by importing the task's files.
 func (i *EagleImporter) Deliver(ctx context.Context, task *domain.Download) error {
-	return i.ImportDownload(ctx, task)
+	return i.importDownload(ctx, task, i.config.BatchSize, deliverTimeout)
 }
 
 // IsAvailable checks Eagle's local API before any import attempt.
@@ -70,10 +74,12 @@ func (i *EagleImporter) IsAvailable(ctx context.Context) error {
 // ImportDownload imports the files belonging to one completed download,
 // eagle.batch_size files per item/add call.
 func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Download) error {
-	return i.importDownload(ctx, download, i.config.BatchSize)
+	return i.importDownload(ctx, download, i.config.BatchSize, 0)
 }
 
-func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Download, batchSize int) (returnErr error) {
+// importDownload imports under the importer lock; timeout, if set, bounds
+// the import from when the lock is taken.
+func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Download, batchSize int, timeout time.Duration) (returnErr error) {
 	if download == nil {
 		return fmt.Errorf("download is nil")
 	}
@@ -83,6 +89,11 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 
 	if i.repo == nil {
 		return fmt.Errorf("Eagle task persistence is unavailable")
@@ -267,7 +278,12 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 
 func (i *EagleImporter) eagleItemForFile(download *domain.Download, filePath string) *domain.EagleItem {
 	metadata := i.metadataForFile(download, filePath)
-	return metadata.ToEagleItem(filePath)
+	item := metadata.ToEagleItem(filePath)
+	if item.Website == "" {
+		// Without a link Eagle could not be searched for the item later.
+		item.Website = download.URL
+	}
+	return item
 }
 
 func (i *EagleImporter) metadataForFile(download *domain.Download, filePath string) domain.MediaMetadata {

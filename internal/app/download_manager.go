@@ -110,6 +110,7 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 		download.Status = domain.StatusQueued
 		download.StartedAt = nil
 		download.ErrorMessage = ""
+		download.FilePath = "" // from the interrupted attempt
 		if err := dm.repo.SaveClaimed(download); err == nil {
 			dm.logger.Info("Download requeued for the next start", slog.String("id", download.ID))
 		}
@@ -209,9 +210,7 @@ func (dm *DownloadManager) deliver(download *domain.Download) {
 	task := *download
 	go func() {
 		for _, s := range dm.sinks {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			err := s.Deliver(ctx, &task)
-			cancel()
+			err := s.Deliver(context.Background(), &task)
 			if err != nil && dm.logger != nil {
 				dm.logger.Warn("Delivery skipped or failed",
 					slog.String("sink", s.Name()),

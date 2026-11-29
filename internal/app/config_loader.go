@@ -444,6 +444,9 @@ func validateConfig(config *domain.Config) error {
 	}
 
 	fillEmptySettings(config)
+	if sub := filepath.Clean(config.Eagle.ImportedSubdir); filepath.IsAbs(sub) || sub == ".." || strings.HasPrefix(sub, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("eagle.imported_subdir must be a folder inside the completed folder, not %q", config.Eagle.ImportedSubdir)
+	}
 
 	if config.Remote.Enabled && config.Remote.AuthToken == "" {
 		return fmt.Errorf("remote auth token is required when remote.enabled is true")
@@ -517,7 +520,7 @@ func fillEmptySettings(config *domain.Config) {
 	if config.Eagle.MaxRetries <= 0 {
 		config.Eagle.MaxRetries = defaults.Eagle.MaxRetries
 	}
-	if strings.Trim(strings.TrimSpace(config.Eagle.ImportedSubdir), "/.") == "" {
+	if sub := strings.TrimSpace(config.Eagle.ImportedSubdir); sub == "" || filepath.Clean(sub) == "." {
 		config.Eagle.ImportedSubdir = defaults.Eagle.ImportedSubdir
 	}
 }

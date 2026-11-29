@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -128,7 +131,7 @@ func (i *EagleImporter) classify(s *backfillScan, task *domain.Download) *Pendin
 	entry := &PendingEagleImport{Kind: PendingTask, ID: task.ID, URL: task.URL, Files: files}
 	shared := 0
 	for _, f := range files {
-		if r, ok := s.recorded[filepath.Base(f)]; ok && r.taskID != task.ID {
+		if r, ok := s.recorded[filepath.Base(f)]; ok && r.taskID != task.ID && i.sameFile(r, f) {
 			shared++
 			entry.SharedWith = r.taskID
 		}
@@ -185,7 +188,7 @@ func (i *EagleImporter) untrackedFiles(s *backfillScan) ([]PendingEagleImport, e
 		if e.IsDir() || !source.IsMediaFile(path) || s.referenced[e.Name()] {
 			continue
 		}
-		if _, ok := s.recorded[e.Name()]; ok {
+		if r, ok := s.recorded[e.Name()]; ok && i.sameFile(r, path) {
 			continue
 		}
 		meta, ok := readSidecar(path)
@@ -207,6 +210,42 @@ func (i *EagleImporter) untrackedFiles(s *backfillScan) ([]PendingEagleImport, e
 		out = append(out, *groups[link])
 	}
 	return out, nil
+}
+
+// sameFile reports whether path is the file r's Eagle item was made from:
+// identical content to its copy in the imported folder, or, while that file
+// was never moved, the very path it was imported from. A name alone proves
+// nothing; two downloads can save different files as image.jpg.
+func (i *EagleImporter) sameFile(r recordedFile, path string) bool {
+	moved := filepath.Join(i.completedDir, i.config.ImportedSubdir, filepath.Base(path))
+	if source.FileExists(moved) {
+		return sameContent(moved, path)
+	}
+	return filepath.Clean(r.item.FilePath) == filepath.Clean(path)
+}
+
+func sameContent(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	if errA != nil || errB != nil || infoA.Size() != infoB.Size() {
+		return false
+	}
+	hashA, okA := fileHash(a)
+	hashB, okB := fileHash(b)
+	return okA && okB && bytes.Equal(hashA, hashB)
+}
+
+func fileHash(path string) ([]byte, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, false
+	}
+	return h.Sum(nil), true
 }
 
 func readSidecar(mediaPath string) (domain.MediaMetadata, bool) {
@@ -301,6 +340,7 @@ func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOpt
 				result.Imported++
 			case outcome == "in_eagle":
 				result.InEagle++
+				result.Errors = append(result.Errors, fmt.Sprintf("%s: Eagle already has items with this link; left %d files in completed/, check them in Eagle", p.label(), len(p.Files)))
 			default:
 				result.Skipped++
 			}
@@ -344,7 +384,7 @@ func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOpt
 		for _, f := range entry.Files {
 			sent[f] = true
 		}
-		err = i.importDownload(ctx, task, batch)
+		err = i.importDownload(ctx, task, batch, 0)
 		s.recordID(i, task.ID) // record even a partial import so its files are not sent again
 		if err != nil {
 			fail(p, err)
@@ -469,6 +509,10 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 		sent[f] = true
 		meta, _ := readSidecar(f)
 		item := meta.ToEagleItem(f)
+		if item.Website == "" {
+			// The link the next run looks the files up by.
+			item.Website = p.URL
+		}
 		if item.Name == "" {
 			item.Name = strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
 		}

@@ -95,3 +95,13 @@ func TestEmptySettingsFallBackToDefaults(t *testing.T) {
 	assert.Equal(t, "info", config.Logging.Level)
 	assert.Equal(t, 25*time.Second, config.Remote.TelegramPollTimeout)
 }
+
+func TestImportedSubdirMustStayInsideCompleted(t *testing.T) {
+	for _, sub := range []string{"../elsewhere", "/tmp/x", ".."} {
+		config := domain.DefaultConfig()
+		config.Server.Host = "localhost"
+		config.Queue.DatabasePath = "queue.db"
+		config.Eagle.ImportedSubdir = sub
+		assert.Error(t, validateConfig(config), sub)
+	}
+}

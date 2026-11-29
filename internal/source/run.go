@@ -161,6 +161,15 @@ func (j *Job) Exec(ctx context.Context, onLine func(line string), name string, a
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// WaitDelay only covers Wait, and the output is read to the end first;
+	// stop reading if the output stays open after a kill.
+	stopClosing := context.AfterFunc(ctx, func() {
+		time.AfterFunc(cmd.WaitDelay, func() {
+			stdout.Close()
+			stderr.Close()
+		})
+	})
+	defer stopClosing()
 	lines := make(chan string)
 	var wg sync.WaitGroup
 	for _, r := range []io.Reader{stdout, stderr} {

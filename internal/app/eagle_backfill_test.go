@@ -245,3 +245,66 @@ func TestImportKeepsTheBatchesEagleAcceptedBeforeAnError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, again.Pending, "a partial import is left for a person, not sent again")
 }
+
+func TestFilesWithOnlyAURLAreFoundAgainNextRun(t *testing.T) {
+	f := newBackfillFixture(t)
+	eagle, endpoint := newFakeEagle(t, nil)
+	path := f.file("o.jpg")
+	require.NoError(t, os.WriteFile(strings.TrimSuffix(path, ".jpg")+".info.json", []byte(`{"title":"o","url":"https://example.com/post/o"}`), 0644))
+
+	importer := f.importer(endpoint, false) // the file stays in completed/
+	for run := 0; run < 3; run++ {
+		_, err := importer.ImportPending(context.Background(), EagleBackfillOptions{})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []int{1}, eagle.addCalls(), "Eagle got the link, so later runs find the item")
+}
+
+func TestASameNamedDifferentFileIsNotLinkedToAnotherTasksItem(t *testing.T) {
+	f := newBackfillFixture(t)
+	eagle, endpoint := newFakeEagle(t, nil)
+	importer := f.importer(endpoint, true)
+
+	first := f.task("https://site-a.example/p/1", f.file("image.jpg"))
+	require.NoError(t, importer.ImportDownload(context.Background(), first))
+	require.FileExists(t, filepath.Join(f.completedDir, "imported", "image.jpg"))
+
+	// Another site's download saves a different image.jpg; its auto-import failed.
+	path := filepath.Join(f.completedDir, "image.jpg")
+	require.NoError(t, os.WriteFile(path, []byte("other picture"), 0644))
+	other := f.task("https://site-b.example/p/2", path)
+	require.NoError(t, f.repo.UpdateEagleState(other.ID, &domain.EagleTaskState{ImportStatus: "failed", Items: []domain.EagleTaskItem{}}))
+
+	dry, err := importer.ImportPending(context.Background(), EagleBackfillOptions{DryRun: true})
+	require.NoError(t, err)
+	require.Len(t, dry.Pending, 1)
+	assert.Equal(t, PendingTask, dry.Pending[0].Kind, "same name, different content: imported, not linked")
+
+	run, err := importer.ImportPending(context.Background(), EagleBackfillOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, run.Imported, run.Errors)
+	assert.Zero(t, run.Linked)
+	assert.Equal(t, []int{1, 1}, eagle.addCalls())
+	a, _ := f.repo.FindByID(first.ID)
+	b, _ := f.repo.FindByID(other.ID)
+	assert.NotEqual(t, a.Eagle.Items[0].ItemID, b.Eagle.Items[0].ItemID)
+}
+
+func TestIdenticalFileIsLinkedAfterTheFirstTaskMovedIt(t *testing.T) {
+	f := newBackfillFixture(t)
+	eagle, endpoint := newFakeEagle(t, nil)
+	importer := f.importer(endpoint, true)
+
+	first := f.task("https://example.com/p/1", f.file("image.jpg"))
+	require.NoError(t, importer.ImportDownload(context.Background(), first))
+	// The same picture downloaded again under another link (say ?s=20).
+	again := f.task("https://example.com/p/1?s=20", f.file("image.jpg"))
+
+	run, err := importer.ImportPending(context.Background(), EagleBackfillOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, run.Linked, run.Errors)
+	assert.Equal(t, []int{1}, eagle.addCalls(), "not sent a second time")
+	a, _ := f.repo.FindByID(first.ID)
+	b, _ := f.repo.FindByID(again.ID)
+	assert.Equal(t, a.Eagle.Items[0].ItemID, b.Eagle.Items[0].ItemID)
+}
