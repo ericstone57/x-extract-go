@@ -69,6 +69,7 @@ func init() {
 	logsCmd.Flags().BoolP("json", "j", false, "Output in JSON format")
 	regenerateMetadataCmd.Flags().BoolP("dry-run", "n", false, "Show what would be updated without making changes")
 	eagleImportCmd.Flags().BoolP("dry-run", "n", false, "List what would be imported without importing")
+	eagleImportCmd.Flags().Int("batch-size", 5, "Files per Eagle item/add call. Eagle imports a batch in parallel — keep small (3–8) when the Eagle library is on SMB/NAS or a spinning disk; 15–25 is fine on local SSD")
 }
 
 // ensureServer starts the local server if it is not running (unless --no-auto-start).
@@ -248,16 +249,35 @@ message has no text. Nothing is downloaded again.`,
 var eagleImportCmd = &cobra.Command{
 	Use:   "eagle-import",
 	Short: "Import completed downloads that are not in Eagle yet",
-	Long: `Asks the server to import completed tasks that were never imported into
-Eagle, the same way automatic import does: each file's .info.json fills the
-Eagle name, tags, website and annotation, and the Eagle item IDs are saved on
-the task. A task is only imported when all of its files are still in the
-completed folder; files already moved to the imported subfolder are never
-sent again. Use --dry-run to list the tasks first.`,
+	Long: `Asks the server to import into Eagle what was never imported, the same
+way automatic import does: each file's .info.json fills the Eagle name, tags,
+website and annotation.
+
+  - Completed tasks with no Eagle record whose files are all still in the
+    completed folder. The Eagle item IDs are saved on the task.
+  - Media files in the completed folder that no task refers to and that have
+    an .info.json (what the old folder-based importer picked up).
+
+Files already moved to the imported subfolder are never sent again. Before
+anything is sent, Eagle is searched for its source link: a task found there
+has those items recorded instead, task-less files found there are left in
+place. A task whose files another task already holds in Eagle is linked to
+that task's items.
+
+Tune --batch-size to your storage:
+  - Eagle library on SMB/NAS or HDD: 3–8 (default 5)
+  - Eagle library on local SSD:      15–25
+
+Use --dry-run to list everything first.`,
 	Run: run(func(cmd *cobra.Command, args []string) error {
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
+		batchSize, _ := cmd.Flags().GetInt("batch-size")
+		if batchSize < 1 {
+			return fmt.Errorf("--batch-size must be at least 1")
+		}
 		var result app.EagleBackfillResult
-		if err := api.call(http.MethodPost, "/api/v1/eagle/import-pending", map[string]bool{"dry_run": dryRun}, &result); err != nil {
+		request := map[string]interface{}{"dry_run": dryRun, "batch_size": batchSize}
+		if err := api.call(http.MethodPost, "/api/v1/eagle/import-pending", request, &result); err != nil {
 			return err
 		}
 		if len(result.Pending) == 0 {
@@ -265,16 +285,28 @@ sent again. Use --dry-run to list the tasks first.`,
 			return nil
 		}
 		for _, p := range result.Pending {
-			fmt.Printf("  %s  %s  (%d files)\n", truncate(p.ID, 8), truncate(p.URL, 50), len(p.Files))
+			id := truncate(p.ID, 8)
+			if id == "" {
+				id = "(no task)"
+			}
+			note := ""
+			switch p.Kind {
+			case app.PendingShared:
+				note = ", same files as task " + truncate(p.SharedWith, 8)
+			case app.PendingConflict:
+				note = ", shares some files with task " + truncate(p.SharedWith, 8) + ": left alone"
+			}
+			fmt.Printf("  %-9s %-8s  %s  (%d files%s)\n", p.Kind, id, truncate(p.URL, 50), len(p.Files), note)
 		}
 		if dryRun {
-			fmt.Printf("\nDry run: %d tasks would be imported\n", len(result.Pending))
+			fmt.Printf("\nDry run: %d entries listed. Eagle is only searched for existing items during a real run.\n", len(result.Pending))
 			return nil
 		}
 		for _, e := range result.Errors {
 			fmt.Fprintf(os.Stderr, "  ✗ %s\n", e)
 		}
-		fmt.Printf("\nImport complete: %d imported, %d failed\n", result.Imported, result.Failed)
+		fmt.Printf("\nImport complete: %d imported, %d linked to existing Eagle items, %d already in Eagle, %d skipped, %d failed\n",
+			result.Imported, result.Linked, result.InEagle, result.Skipped, result.Failed)
 		return nil
 	}),
 }

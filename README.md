@@ -243,12 +243,22 @@ The CLI is a client of the server: these commands call its API (starting the
 server if needed), so the database and Eagle are only ever written by the
 server. Use `--server` and `--token` to drive a server on another machine.
 
-`x-extract-cli eagle-import` imports tasks the same way automatic import does
-and records their Eagle item IDs. It only picks tasks with no Eagle record whose
-files are all still in `completed/`; files already moved to `completed/imported/`
-are never sent again. Before importing a task it looks in Eagle for items with
-the task's source link (an older importer may have added them without a record);
-if there are any it records them on the task instead of importing again. Each task's import appends to `$base_dir/logs/import-YYYYMMDD.log`.
+`x-extract-cli eagle-import` imports what never reached Eagle, the same way
+automatic import does:
+
+- completed tasks with no Eagle record whose files are all still in
+  `completed/` (their Eagle item IDs are recorded on the task);
+- media files in `completed/` that no task refers to and that have an
+  `.info.json`, as the old folder-based importer did.
+
+Files already moved to `completed/imported/` are never sent again. Before
+sending anything it searches Eagle for the source link (an older importer may
+have added the files without a record): a task found there has those items
+recorded instead, and task-less files found there are left in place. A task
+whose files another task already holds in Eagle (two links that saved the same
+file) gets that task's items. `--batch-size` (default 5) sets the files per
+Eagle call: 3–8 for a library on a NAS or spinning disk, 15–25 on a local SSD.
+Each import appends to `$base_dir/logs/import-YYYYMMDD.log`.
 Set `eagle.auto_import: true` to import each newly completed download
 automatically. The server checks Eagle's local API (Web API v2, `/api/v2`,
 Eagle 4.0 build 21 or later) first and skips import when Eagle is not

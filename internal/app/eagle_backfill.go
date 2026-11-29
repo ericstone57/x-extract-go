@@ -2,52 +2,227 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/source"
 )
 
-// PendingEagleImport is a completed task that has never been imported.
+// Kinds of PendingEagleImport.
+const (
+	// PendingTask is a completed task with no Eagle record: its files are imported.
+	PendingTask = "task"
+	// PendingShared is a task whose files are already in Eagle through
+	// another task (two links that saved the same file): that task's items
+	// are recorded on it, nothing is imported.
+	PendingShared = "shared"
+	// PendingFiles are media files in the completed folder that no task
+	// refers to (the old CLI importer worked from the folder alone). Files
+	// with the same source link are one entry.
+	PendingFiles = "files"
+	// PendingConflict is a task that shares only some of its files with
+	// imported tasks. It is left for a person to sort out.
+	PendingConflict = "conflict"
+)
+
+// PendingEagleImport is one thing ImportPending would act on.
 type PendingEagleImport struct {
-	ID    string   `json:"id"`
-	URL   string   `json:"url"`
-	Files []string `json:"files"`
+	Kind       string   `json:"kind"`
+	ID         string   `json:"id,omitempty"` // task ID; empty for PendingFiles
+	URL        string   `json:"url"`
+	Files      []string `json:"files"`
+	SharedWith string   `json:"shared_with,omitempty"` // task already holding the files
 }
 
-// EagleBackfillResult reports an ImportPending run.
+// EagleBackfillOptions tune ImportPending.
+type EagleBackfillOptions struct {
+	DryRun bool
+	// BatchSize is the number of files per Eagle item/add call; 0 uses
+	// eagle.batch_size. Keep it small (3–8) for a library on a NAS or
+	// spinning disk.
+	BatchSize int
+}
+
+// EagleBackfillResult reports an ImportPending run. Counts are entries of
+// Pending (tasks, or groups of task-less files).
 type EagleBackfillResult struct {
 	DryRun   bool                 `json:"dry_run"`
 	Pending  []PendingEagleImport `json:"pending"`
 	Imported int                  `json:"imported"`
-	Linked   int                  `json:"linked"` // already in Eagle: recorded, not imported again
+	Linked   int                  `json:"linked"`           // already in Eagle: recorded on the task, not imported again
+	InEagle  int                  `json:"already_in_eagle"` // task-less files whose link Eagle already has: left in place
 	Skipped  int                  `json:"skipped"`
 	Failed   int                  `json:"failed"`
 	Errors   []string             `json:"errors,omitempty"`
 }
 
-// PendingImports lists completed tasks to import: Eagle has no record of
-// the task (or its only attempt failed before Eagle returned any item), and
-// every media file is still at the top of the completed folder. Files in
-// the imported subfolder were imported before, possibly by the old CLI
-// importer that kept no record, so they are never sent again.
-func (i *EagleImporter) PendingImports() ([]PendingEagleImport, error) {
-	tasks, err := i.repo.FindAll(map[string]interface{}{"status": domain.StatusCompleted})
+// recordedFile is a file some task's Eagle record already names.
+type recordedFile struct {
+	taskID  string
+	library domain.EagleLibrary
+	item    domain.EagleTaskItem
+}
+
+// backfillScan is what PendingImports learns about the completed folder.
+type backfillScan struct {
+	tasks      []*domain.Download
+	recorded   map[string]recordedFile // file name -> Eagle record holding it
+	referenced map[string]bool         // file names any task refers to
+}
+
+func (i *EagleImporter) scan() (*backfillScan, error) {
+	tasks, err := i.repo.FindAll(nil)
 	if err != nil {
-		return nil, fmt.Errorf("list completed tasks: %w", err)
+		return nil, fmt.Errorf("list tasks: %w", err)
 	}
-	pending := []PendingEagleImport{}
+	s := &backfillScan{tasks: tasks, recorded: map[string]recordedFile{}, referenced: map[string]bool{}}
 	for _, task := range tasks {
-		if state := task.Eagle; state != nil && (len(state.Items) > 0 || state.ImportStatus != "failed") {
+		for _, path := range i.fileManifest.fileCandidates(task) {
+			s.referenced[filepath.Base(path)] = true
+		}
+		s.record(task)
+	}
+	return s, nil
+}
+
+// record notes the files task's Eagle record names.
+func (s *backfillScan) record(task *domain.Download) {
+	if task.Eagle == nil {
+		return
+	}
+	for _, item := range task.Eagle.Items {
+		if item.FilePath == "" || item.ItemID == "" {
 			continue
 		}
-		if files := i.filesInCompletedDir(task); len(files) > 0 {
-			pending = append(pending, PendingEagleImport{ID: task.ID, URL: task.URL, Files: files})
+		name := filepath.Base(item.FilePath)
+		if _, ok := s.recorded[name]; !ok {
+			s.recorded[name] = recordedFile{taskID: task.ID, library: task.Eagle.Library, item: item}
 		}
 	}
-	return pending, nil
+}
+
+// classify returns the pending entry for a completed task, or nil when it
+// needs nothing: it is in Eagle already, its import is in progress or only
+// partly failed, or a file is gone from the top of the completed folder.
+// Files in the imported subfolder were imported before, possibly by the old
+// CLI importer that kept no record, so they are never sent again.
+func (i *EagleImporter) classify(s *backfillScan, task *domain.Download) *PendingEagleImport {
+	if task.Status != domain.StatusCompleted {
+		return nil
+	}
+	if state := task.Eagle; state != nil && (len(state.Items) > 0 || state.ImportStatus != "failed") {
+		return nil
+	}
+	files := i.filesInCompletedDir(task)
+	if len(files) == 0 {
+		return nil
+	}
+	entry := &PendingEagleImport{Kind: PendingTask, ID: task.ID, URL: task.URL, Files: files}
+	shared := 0
+	for _, f := range files {
+		if r, ok := s.recorded[filepath.Base(f)]; ok && r.taskID != task.ID {
+			shared++
+			entry.SharedWith = r.taskID
+		}
+	}
+	switch {
+	case shared == len(files):
+		entry.Kind = PendingShared
+	case shared > 0:
+		entry.Kind = PendingConflict
+	}
+	return entry
+}
+
+// PendingImports lists what ImportPending would act on, without contacting
+// Eagle: completed tasks never imported (see classify), then media files in
+// the completed folder that no task refers to and that have an .info.json.
+func (i *EagleImporter) PendingImports() ([]PendingEagleImport, error) {
+	s, err := i.scan()
+	if err != nil {
+		return nil, err
+	}
+	return i.pending(s)
+}
+
+func (i *EagleImporter) pending(s *backfillScan) ([]PendingEagleImport, error) {
+	pending := []PendingEagleImport{}
+	for _, task := range s.tasks {
+		if entry := i.classify(s, task); entry != nil {
+			pending = append(pending, *entry)
+		}
+	}
+	orphans, err := i.untrackedFiles(s)
+	if err != nil {
+		return nil, err
+	}
+	return append(pending, orphans...), nil
+}
+
+// untrackedFiles groups media files at the top of the completed folder that
+// no task refers to, by the source link in their .info.json. Files without
+// an .info.json are left out, as the old importer did.
+func (i *EagleImporter) untrackedFiles(s *backfillScan) ([]PendingEagleImport, error) {
+	entries, err := os.ReadDir(i.completedDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read completed folder: %w", err)
+	}
+	groups := map[string]*PendingEagleImport{}
+	var order []string
+	for _, e := range entries {
+		path := filepath.Join(i.completedDir, e.Name())
+		if e.IsDir() || !source.IsMediaFile(path) || s.referenced[e.Name()] {
+			continue
+		}
+		if _, ok := s.recorded[e.Name()]; ok {
+			continue
+		}
+		meta, ok := readSidecar(path)
+		if !ok {
+			continue
+		}
+		link := sidecarLink(meta)
+		group := groups[link]
+		if group == nil {
+			group = &PendingEagleImport{Kind: PendingFiles, URL: link}
+			groups[link] = group
+			order = append(order, link)
+		}
+		group.Files = append(group.Files, path)
+	}
+	sort.Strings(order)
+	out := make([]PendingEagleImport, 0, len(order))
+	for _, link := range order {
+		out = append(out, *groups[link])
+	}
+	return out, nil
+}
+
+func readSidecar(mediaPath string) (domain.MediaMetadata, bool) {
+	var meta domain.MediaMetadata
+	data, err := os.ReadFile(strings.TrimSuffix(mediaPath, filepath.Ext(mediaPath)) + ".info.json")
+	if err != nil || json.Unmarshal(data, &meta) != nil {
+		return meta, false
+	}
+	return meta, true
+}
+
+func sidecarLink(meta domain.MediaMetadata) string {
+	if link := strings.TrimSpace(meta.WebpageURL); link != "" {
+		return link
+	}
+	return strings.TrimSpace(meta.URL)
 }
 
 // filesInCompletedDir returns the task's media files, or nil unless all of
@@ -56,6 +231,9 @@ func (i *EagleImporter) filesInCompletedDir(task *domain.Download) []string {
 	seen := map[string]bool{}
 	var files []string
 	for _, path := range i.fileManifest.fileCandidates(task) {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(i.completedDir, path)
+		}
 		if seen[path] || !source.IsMediaFile(path) {
 			continue
 		}
@@ -68,71 +246,139 @@ func (i *EagleImporter) filesInCompletedDir(task *domain.Download) []string {
 	return files
 }
 
-// ImportPending imports every task PendingImports lists, one at a time. A
+// ImportPending acts on every entry PendingImports lists, one at a time. A
 // dry run only lists them.
 //
 // A file in the completed folder is not proof it was never imported: the
 // old CLI importer left files in place when move_on_success was off, a
 // move failed, or its check timed out after Eagle had accepted the file.
-// So each task is first looked up in Eagle by its source link; if items
-// exist they are recorded on the task (linked) instead of imported again.
-// A file is also never sent twice in one run, even if two tasks share it.
-func (i *EagleImporter) ImportPending(ctx context.Context, dryRun bool) (*EagleBackfillResult, error) {
-	pending, err := i.PendingImports()
+// So before anything is sent, Eagle is searched for the source link; a task
+// with matches has them recorded (linked), task-less files with matches are
+// left alone. A file is never sent twice in one run, and a task whose files
+// another task already holds in Eagle gets that task's items recorded.
+func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOptions) (*EagleBackfillResult, error) {
+	s, err := i.scan()
 	if err != nil {
 		return nil, err
 	}
-	result := &EagleBackfillResult{DryRun: dryRun, Pending: pending}
-	if dryRun || len(pending) == 0 {
+	pending, err := i.pending(s)
+	if err != nil {
+		return nil, err
+	}
+	result := &EagleBackfillResult{DryRun: opts.DryRun, Pending: pending}
+	if opts.DryRun || len(pending) == 0 {
 		return result, nil
 	}
 	if err := i.IsAvailable(ctx); err != nil {
 		return nil, fmt.Errorf("open Eagle and try again: %w", err)
 	}
+	batch := opts.BatchSize
+	if batch <= 0 {
+		batch = i.config.BatchSize
+	}
 	sent := map[string]bool{}
-	fail := func(id string, err error) {
+	fail := func(p PendingEagleImport, err error) {
 		result.Failed++
-		result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", id, err))
+		result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p.label(), err))
 	}
 	for _, p := range pending {
 		if ctx.Err() != nil {
-			fail(p.ID, ctx.Err())
+			fail(p, ctx.Err())
 			break
+		}
+		if p.Kind == PendingFiles && p.URL == "" {
+			// Nothing to look the files up by, so no way to rule out a duplicate.
+			result.Skipped++
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: its .info.json has no source link to check against Eagle; import it by hand", p.label()))
+			continue
+		}
+		if p.Kind == PendingFiles {
+			outcome, err := i.importFiles(ctx, p, sent, batch)
+			switch {
+			case err != nil:
+				fail(p, err)
+			case outcome == PendingFiles:
+				result.Imported++
+			case outcome == "in_eagle":
+				result.InEagle++
+			default:
+				result.Skipped++
+			}
+			continue
 		}
 		task, err := i.repo.FindByID(p.ID)
 		if err != nil {
-			fail(p.ID, err)
+			fail(p, err)
 			continue
 		}
-		// Re-check now: an earlier task in this run may have moved a shared file.
-		files := i.filesInCompletedDir(task)
-		shared := len(files) == 0
-		for _, f := range files {
-			shared = shared || sent[f]
-		}
-		if shared || (task.Eagle != nil && len(task.Eagle.Items) > 0) {
+		// Classify again: an earlier entry in this run may have moved or
+		// recorded a shared file.
+		entry := i.classify(s, task)
+		if entry == nil || (entry.Kind != PendingShared && anySent(entry.Files, sent)) {
 			result.Skipped++
+			continue
+		}
+		switch entry.Kind {
+		case PendingConflict:
+			result.Skipped++
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: some of its files are in Eagle through task %s and some are not; open it in the dashboard", p.label(), entry.SharedWith))
+			continue
+		case PendingShared:
+			if err := i.linkShared(ctx, s, task, entry.Files); err != nil {
+				fail(p, err)
+				continue
+			}
+			result.Linked++
 			continue
 		}
 		linked, err := i.linkExisting(ctx, task)
 		if err != nil {
-			fail(p.ID, err)
+			fail(p, err)
 			continue
 		}
 		if linked {
 			result.Linked++
+			s.recordID(i, task.ID)
 			continue
 		}
-		for _, f := range files {
+		for _, f := range entry.Files {
 			sent[f] = true
 		}
-		if err := i.ImportDownload(ctx, task); err != nil {
-			fail(p.ID, err)
+		err = i.importDownload(ctx, task, batch)
+		s.recordID(i, task.ID) // record even a partial import so its files are not sent again
+		if err != nil {
+			fail(p, err)
 			continue
 		}
 		result.Imported++
 	}
 	return result, nil
+}
+
+func (p PendingEagleImport) label() string {
+	if p.ID != "" {
+		return p.ID
+	}
+	if p.URL != "" {
+		return p.URL
+	}
+	return filepath.Base(p.Files[0])
+}
+
+func anySent(files []string, sent map[string]bool) bool {
+	for _, f := range files {
+		if sent[f] {
+			return true
+		}
+	}
+	return false
+}
+
+// recordID re-reads a task after its import and notes the files it now holds.
+func (s *backfillScan) recordID(i *EagleImporter, id string) {
+	if task, err := i.repo.FindByID(id); err == nil && task != nil {
+		s.record(task)
+	}
 }
 
 // linkExisting records Eagle items that already carry the task's source
@@ -147,10 +393,132 @@ func (i *EagleImporter) linkExisting(ctx context.Context, task *domain.Download)
 	return err == nil, err
 }
 
+// linkShared records on task the Eagle items another task holds for the
+// same files, after checking they still exist in that task's library.
+func (i *EagleImporter) linkShared(ctx context.Context, s *backfillScan, task *domain.Download, files []string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	state := &domain.EagleTaskState{ImportStatus: "linked", Items: []domain.EagleTaskItem{}}
+	for index, f := range files {
+		r := s.recorded[filepath.Base(f)]
+		if index == 0 {
+			state.Library = r.library
+			if err := i.requireLibrary(ctx, r.library); err != nil {
+				return err
+			}
+		} else if r.library.Path != state.Library.Path {
+			return fmt.Errorf("its files are in different Eagle libraries; link it by hand")
+		}
+		item, err := i.captionItem(ctx, r.item.ItemID)
+		if err != nil {
+			return err
+		}
+		if item.IsDeleted {
+			return fmt.Errorf("Eagle item %s (from task %s) is missing; restore it or import this task by hand", r.item.ItemID, r.taskID)
+		}
+		link := domain.EagleTaskItem{ItemID: r.item.ItemID, FilePath: f, ImportStatus: "linked", CaptionStatus: "unknown"}
+		if item.Annotation == "" {
+			link.CaptionStatus = "missing"
+		}
+		state.Items = append(state.Items, link)
+	}
+	summarizeEagleCaptions(state)
+	task.Eagle = state
+	if err := i.saveEagleState(task); err != nil {
+		return err
+	}
+	s.record(task)
+	return nil
+}
+
+// importFiles imports one group of task-less files. It returns PendingFiles
+// when they were imported, "in_eagle" when Eagle already has their source
+// link, or "" when they were skipped (already sent this run, or gone).
+func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, sent map[string]bool, batchSize int) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	var files []string
+	for _, f := range p.Files {
+		if !sent[f] && source.FileExists(f) {
+			files = append(files, f)
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	probe := &domain.Download{URL: p.URL}
+	_, err := i.findCaptionItems(ctx, probe)
+	if err == nil {
+		return "in_eagle", nil
+	}
+	if !errors.Is(err, errNoEagleMatch) {
+		return "", err
+	}
+	library, err := i.currentLibrary(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	runID := fmt.Sprintf("backfill-%s", time.Now().Format("20060102-150405.000"))
+	importLog, logErr := infrastructure.NewImportLogger(i.logsDir, runID, i.completedDir, false)
+	if logErr != nil {
+		importLog = nil
+	}
+	items := make([]*domain.EagleItem, 0, len(files))
+	for _, f := range files {
+		sent[f] = true
+		meta, _ := readSidecar(f)
+		item := meta.ToEagleItem(f)
+		if item.Name == "" {
+			item.Name = strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
+		}
+		items = append(items, item)
+	}
+	ids, aligned, addErr := i.addInBatches(ctx, items, batchSize)
+	imported, failed := 0, 0
+	importedDir := ""
+	if i.config.MoveOnSuccess {
+		importedDir = filepath.Join(i.completedDir, i.config.ImportedSubdir)
+		if err := os.MkdirAll(importedDir, 0755); err != nil {
+			importedDir = ""
+		}
+	}
+	for index, item := range items[:aligned] {
+		if err := i.requireLibrary(ctx, library); err != nil {
+			addErr = errors.Join(addErr, err)
+			break
+		}
+		if !i.verifyImport(ctx, ids[index], item.Path, importLog) {
+			failed++
+			if importLog != nil {
+				importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])
+			}
+			continue
+		}
+		imported++
+		if importLog != nil {
+			importLog.Logf("Imported %s as %s", filepath.Base(item.Path), ids[index])
+		}
+		if importedDir != "" {
+			moveImportedFileSet(item.Path, importedDir, importLog)
+		}
+	}
+	if importLog != nil {
+		_ = importLog.Close(imported, failed)
+	}
+	if addErr != nil {
+		return "", fmt.Errorf("Eagle took %d of %d files before an error: %w", aligned, len(items), addErr)
+	}
+	if failed > 0 {
+		return "", fmt.Errorf("%d imported, %d could not be confirmed in Eagle", imported, failed)
+	}
+	return PendingFiles, nil
+}
+
 // ImportPendingToEagle runs the Eagle backfill (see EagleImporter.ImportPending).
-func (dm *DownloadManager) ImportPendingToEagle(ctx context.Context, dryRun bool) (*EagleBackfillResult, error) {
+func (dm *DownloadManager) ImportPendingToEagle(ctx context.Context, opts EagleBackfillOptions) (*EagleBackfillResult, error) {
 	if dm.eagleImporter == nil {
 		return nil, fmt.Errorf("Eagle is not configured")
 	}
-	return dm.eagleImporter.ImportPending(ctx, dryRun)
+	return dm.eagleImporter.ImportPending(ctx, opts)
 }

@@ -67,8 +67,13 @@ func (i *EagleImporter) IsAvailable(ctx context.Context) error {
 	return err
 }
 
-// ImportDownload imports the files belonging to one completed download.
-func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Download) (returnErr error) {
+// ImportDownload imports the files belonging to one completed download,
+// eagle.batch_size files per item/add call.
+func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Download) error {
+	return i.importDownload(ctx, download, i.config.BatchSize)
+}
+
+func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Download, batchSize int) (returnErr error) {
 	if download == nil {
 		return fmt.Errorf("download is nil")
 	}
@@ -165,26 +170,23 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 	if err := i.requireLibrary(ctx, library); err != nil {
 		return err
 	}
-	ids, err := i.addItems(ctx, items)
-	if err != nil {
-		if importLog != nil {
-			importLog.Logf("Import failed for %s: %v", download.ID, err)
-		}
-		return err
+	ids, aligned, addErr := i.addInBatches(ctx, items, batchSize)
+	if addErr != nil && importLog != nil {
+		importLog.Logf("Import failed for %s after %d of %d files: %v", download.ID, aligned, len(items), addErr)
+	}
+	if len(ids) == 0 {
+		return addErr
 	}
 	// Save returned IDs immediately, even when verification later fails.
 	for index, id := range ids {
 		link := domain.EagleTaskItem{ItemID: id, ImportStatus: "pending", CaptionStatus: "unknown"}
-		if len(ids) == len(items) {
+		if index < aligned {
 			link.FilePath = items[index].Path
 		}
 		download.Eagle.Items = append(download.Eagle.Items, link)
 	}
 	if err := i.saveEagleState(download); err != nil {
 		return err
-	}
-	if len(ids) != len(items) {
-		return fmt.Errorf("eagle returned %d IDs for %d items; recorded the IDs without guessing file associations", len(ids), len(items))
 	}
 	if err := i.requireLibrary(ctx, library); err != nil {
 		return err
@@ -203,7 +205,8 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 		}
 	}
 
-	for index, item := range items {
+	// Check and move the files Eagle accepted, even if a later batch failed.
+	for index, item := range items[:aligned] {
 		if err := i.requireLibrary(ctx, library); err != nil {
 			return err
 		}
@@ -250,6 +253,9 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 	if importLog != nil {
 		_ = importLog.Close(imported, failed)
 	}
+	if addErr != nil {
+		return fmt.Errorf("Eagle took %d of %d files before an error: %w", aligned, len(items), addErr)
+	}
 	if failed > 0 {
 		return fmt.Errorf("eagle import completed with %d imported, %d failed", imported, failed)
 	}
@@ -283,6 +289,30 @@ func (i *EagleImporter) metadataForFile(download *domain.Download, filePath stri
 		WebpageURL: download.URL,
 		URL:        download.URL,
 	}
+}
+
+// addInBatches sends items to Eagle size at a time (Eagle imports a batch in
+// parallel; small batches keep a library on a NAS responsive). It stops at
+// the first failed batch and returns the IDs Eagle gave so far; the first
+// aligned of them belong to items[:aligned] in order. IDs of a batch whose
+// count does not match are kept but belong to no particular file.
+func (i *EagleImporter) addInBatches(ctx context.Context, items []*domain.EagleItem, size int) (ids []string, aligned int, err error) {
+	if size <= 0 {
+		size = len(items)
+	}
+	for start := 0; start < len(items); start += size {
+		end := min(start+size, len(items))
+		got, err := i.addItems(ctx, items[start:end])
+		if err != nil {
+			return ids, aligned, err
+		}
+		ids = append(ids, got...)
+		if len(got) != end-start {
+			return ids, aligned, fmt.Errorf("eagle returned %d IDs for %d items; recorded the IDs without guessing file associations", len(got), end-start)
+		}
+		aligned = end
+	}
+	return ids, aligned, nil
 }
 
 // addItems submits one item/add batch and returns the created IDs in request

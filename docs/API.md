@@ -285,7 +285,11 @@ Retry a failed download.
 
 #### POST /api/v1/eagle/import-pending
 
-Imports completed tasks that have no Eagle record and whose files are all still at the top of `completed/` (files in the imported subfolder are never sent again). Body `{"dry_run": true}` only lists them. The response lists the tasks (`pending`) and, for a real run, `imported`, `failed` and `errors`. The request lasts until the imports finish.
+Imports what never reached Eagle: completed tasks that have no Eagle record and whose files are all still at the top of `completed/`, and media files there that no task refers to and that have an `.info.json` (files in the imported subfolder are never sent again). Eagle is searched for each source link first; existing items are recorded on the task (`linked`) or, for task-less files, left alone (`already_in_eagle`).
+
+Body (all optional): `{"dry_run": true, "batch_size": 5}`. `dry_run` only lists, without contacting Eagle; `batch_size` is the number of files per Eagle `item/add` call (default `eagle.batch_size`).
+
+The response lists `pending` entries, each with `kind` (`task`; `shared`: its files are in Eagle through task `shared_with`, whose items get recorded; `files`: task-less files grouped by source link, no `id`; `conflict`: shares only some files with an imported task, left alone), `id`, `url` and `files`. A real run adds the counts `imported`, `linked`, `already_in_eagle`, `skipped`, `failed`, and `errors`. The request lasts until the imports finish.
 
 #### POST /api/v1/maintenance/telegram-captions
 
