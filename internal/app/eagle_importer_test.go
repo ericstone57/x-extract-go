@@ -58,7 +58,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 	download.MarkCompleted(mediaPath)
 	download.Metadata = `{"files":["` + mediaPath + `"]}`
 
-	importer := NewEagleImporter(&domain.EagleConfig{
+	importer := NewEagleImporter(nil, &domain.EagleConfig{
 		APIEndpoint:    server.URL,
 		FolderID:       "folder-1",
 		MaxRetries:     1,
@@ -111,7 +111,7 @@ func TestEagleImporterChecksAvailabilityBeforeImport(t *testing.T) {
 	download := domain.NewDownload("https://x.com/user/status/123", domain.PlatformX, domain.ModeDefault)
 	download.MarkCompleted(mediaPath)
 
-	importer := NewEagleImporter(&domain.EagleConfig{
+	importer := NewEagleImporter(nil, &domain.EagleConfig{
 		APIEndpoint:    server.URL,
 		MaxRetries:     1,
 		MoveOnSuccess:  true,
@@ -155,8 +155,7 @@ func TestEagleImporterKeepsReturnedIDsWhenBatchCountDoesNotMatch(t *testing.T) {
 	require.NoError(t, err)
 	defer repo.Close()
 	require.NoError(t, repo.Create(download))
-	importer := NewEagleImporter(&domain.EagleConfig{APIEndpoint: server.URL, MaxRetries: 1}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
-	importer.repo = repo
+	importer := NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: server.URL, MaxRetries: 1}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
 	require.ErrorContains(t, importer.ImportDownload(context.Background(), download), "without guessing")
 	saved, err := repo.FindByID(download.ID)
 	require.NoError(t, err)

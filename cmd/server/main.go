@@ -160,15 +160,18 @@ func runServer() {
 	// Initialize download manager
 	downloadMgr := app.NewDownloadManager(repo, sources, notifier, &config.Download, log)
 	eagleImporter := app.NewEagleImporter(
+		repo,
 		&config.Eagle,
 		config.Download.CompletedDir(),
 		config.Download.IncomingDir(),
 		config.Download.LogsDir(),
 		log,
 	)
-	// Manual caption refresh is available even when automatic import is disabled.
+	// Manual caption refresh and linking work even when automatic import is off.
 	downloadMgr.SetEagleImporter(eagleImporter)
+	// Sinks receive every completed task, in this order.
 	if config.Eagle.AutoImport {
+		downloadMgr.AddSink(eagleImporter)
 		log.Info("Eagle auto-import enabled", zap.String("api_endpoint", config.Eagle.APIEndpoint))
 	}
 

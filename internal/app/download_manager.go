@@ -9,6 +9,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/internal/sink"
 	"github.com/yourusername/x-extract-go/internal/source"
 	"go.uber.org/zap"
 )
@@ -20,6 +21,7 @@ type DownloadManager struct {
 	notifier           *infrastructure.NotificationService
 	config             *domain.DownloadConfig
 	logger             *zap.Logger
+	sinks              []sink.Sink
 	eagleImporter      *EagleImporter
 	platformSemaphores map[domain.Platform]chan struct{} // Per-platform semaphores (limit=1 each)
 	activeCancels      sync.Map                          // downloadID -> context.CancelFunc for running downloads
@@ -52,12 +54,15 @@ func NewDownloadManager(
 	}
 }
 
-// SetEagleImporter configures manual caption sync and optional automatic import.
+// AddSink delivers every completed task to s as well.
+func (dm *DownloadManager) AddSink(s sink.Sink) {
+	dm.sinks = append(dm.sinks, s)
+}
+
+// SetEagleImporter enables the manual Eagle actions (caption refresh and
+// item linking). Automatic import is a sink, added with AddSink.
 func (dm *DownloadManager) SetEagleImporter(importer *EagleImporter) {
 	dm.eagleImporter = importer
-	if importer != nil {
-		importer.repo = dm.repo
-	}
 }
 
 // isDownloadAborted re-fetches a download and returns true if it was cancelled or
@@ -191,7 +196,7 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 				zap.String("file", download.FilePath))
 
 			dm.notifier.NotifyDownloadCompleted(download.URL, download.Platform)
-			dm.tryEagleImport(download)
+			dm.deliver(download)
 			return nil
 		}
 
@@ -229,19 +234,22 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 	return lastErr
 }
 
-func (dm *DownloadManager) tryEagleImport(download *domain.Download) {
-	if dm.eagleImporter == nil || !dm.eagleImporter.config.AutoImport {
+// deliver hands a completed task to every sink in the background. Sinks run
+// one after another so, for example, a later sink sees files Eagle moved.
+func (dm *DownloadManager) deliver(download *domain.Download) {
+	if len(dm.sinks) == 0 {
 		return
 	}
-
-	importDownload := *download
+	task := *download
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		if err := dm.eagleImporter.ImportDownload(ctx, &importDownload); err != nil {
-			if dm.logger != nil {
-				dm.logger.Warn("Eagle auto-import skipped or failed",
-					zap.String("id", importDownload.ID),
+		for _, s := range dm.sinks {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			err := s.Deliver(ctx, &task)
+			cancel()
+			if err != nil && dm.logger != nil {
+				dm.logger.Warn("Delivery skipped or failed",
+					zap.String("sink", s.Name()),
+					zap.String("id", task.ID),
 					zap.Error(err))
 			}
 		}

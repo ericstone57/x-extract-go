@@ -146,7 +146,7 @@ func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (
 	config := domain.DefaultConfig()
 	config.Download.BaseDir = dir
 	manager := NewDownloadManager(repo, source.NewRegistry(fetcher), nil, &config.Download, nil)
-	manager.SetEagleImporter(NewEagleImporter(&domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil))
+	manager.SetEagleImporter(NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil))
 	return manager, download, fetcher
 }
 

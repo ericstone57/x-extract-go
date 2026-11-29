@@ -166,6 +166,7 @@ x-extract-go/
 │   │   ├── telegram/      # Telegram messages via tdl, with caption cache
 │   │   ├── threads/       # Threads posts via plain HTTP
 │   │   └── gallery/       # gallery-dl: catch-all, X timelines, and Instagram (gallery.ForSites)
+│   ├── sink/              # Delivery plugin contract (Sink); Eagle import is one, added in cmd/server
 │   └── infrastructure/    # SQLite repo, Eagle client, notifications, binmanager, import log
 ├── pkg/logger/            # MultiLogger, LoggerAdapter, LogReader
 └── web-dashboard/         # Next.js frontend (embedded via go:embed)
@@ -186,6 +187,7 @@ x-extract-go/
 9. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
 10. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
 11. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
+12. **Delivery plugins**: each destination is a `sink.Sink`. `DownloadManager` hands every completed task to its sinks in order, in the background; a failing sink is logged and never fails the download. Eagle auto-import is the `EagleImporter` sink, added only when `eagle.auto_import` is on
 
 ---
 
@@ -200,3 +202,8 @@ x-extract-go/
 3. Put any settings in its own config section and pass them to its constructor.
 
 Nothing else (queue, dashboard, bot, Eagle import) needs to change.
+
+## Adding a Destination
+
+1. Implement `sink.Sink` (`Name()` and `Deliver(ctx, task)`). The task is completed and its files are in `completed/` (`task.FilePath`, plus the `files` list in `task.Metadata`).
+2. Add it with `downloadMgr.AddSink(...)` in `cmd/server/main.go`, after the sinks it should follow.

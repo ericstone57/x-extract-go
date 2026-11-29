@@ -33,13 +33,15 @@ type EagleImporter struct {
 	mu           sync.Mutex
 }
 
-// NewEagleImporter creates an Eagle importer for completed downloads.
-func NewEagleImporter(config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *zap.Logger) *EagleImporter {
+// NewEagleImporter creates an Eagle importer for completed downloads. It
+// records Eagle item IDs on the task through repo.
+func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *zap.Logger) *EagleImporter {
 	api := eagle.NewClient(config.APIEndpoint, config.APIToken, &http.Client{Timeout: 30 * time.Second})
 	manifest := NewFileManifestService(completedDir, incomingDir)
 	manifest.ImportedSubdir = config.ImportedSubdir
 	manifest.SetEagleClient(api)
 	return &EagleImporter{
+		repo:         repo,
 		config:       config,
 		completedDir: completedDir,
 		incomingDir:  incomingDir,
@@ -48,6 +50,14 @@ func NewEagleImporter(config *domain.EagleConfig, completedDir, incomingDir, log
 		api:          api,
 		logger:       logger,
 	}
+}
+
+// Name implements sink.Sink.
+func (i *EagleImporter) Name() string { return "eagle" }
+
+// Deliver implements sink.Sink by importing the task's files.
+func (i *EagleImporter) Deliver(ctx context.Context, task *domain.Download) error {
+	return i.ImportDownload(ctx, task)
 }
 
 // IsAvailable checks Eagle's local API before any import attempt.
