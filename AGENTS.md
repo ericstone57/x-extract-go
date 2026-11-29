@@ -188,11 +188,11 @@ x-extract-go/
 7. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login) and `eagle-rename` (Eagle library maintenance) run locally
 8. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
 9. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
-10. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
+10. **Shutdown and orphaned recovery**: Shutdown kills running downloads and puts them back to "queued" (through `SaveClaimed`, so a task the user changed meanwhile is left alone). On startup, any download still "processing" (after a crash) is reset to "queued"
 11. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
 12. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
 13. **Delivery plugins**: each destination is a `sink.Sink`. `DownloadManager` hands every completed task to its sinks in order, in the background; a failing sink is logged and never fails the download. Eagle auto-import is the `EagleImporter` sink, added only when `eagle.auto_import` is on
-14. **Events, not polling**: the SQLite repository publishes an `events.Event` after every committed task write. The dashboard follows `GET /api/v1/events` (polling only while that stream is down), the Telegram panel re-renders on events, and desktop notifications subscribe to status transitions
+14. **Events, not polling**: the SQLite repository publishes an `events.Event` after every committed task write, holding its write lock so events arrive in commit order. The dashboard follows `GET /api/v1/events` (polling only while that stream is down), the Telegram panel re-renders on events, and desktop notifications subscribe to status transitions
 
 ---
 

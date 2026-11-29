@@ -100,6 +100,20 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 		}
 		return true
 	}
+	// requeueOnShutdown puts a task stopped by shutdown (not by the user,
+	// whose cancel already changed it) back in the queue, so it shows as
+	// queued and the next start runs it again.
+	requeueOnShutdown := func() {
+		if ctx.Err() == nil {
+			return
+		}
+		download.Status = domain.StatusQueued
+		download.StartedAt = nil
+		download.ErrorMessage = ""
+		if err := dm.repo.SaveClaimed(download); err == nil {
+			dm.logger.Info("Download requeued for the next start", slog.String("id", download.ID))
+		}
+	}
 
 	dm.logger.Info("Processing download",
 		slog.String("id", download.ID),
@@ -124,6 +138,7 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 			select {
 			case <-time.After(dm.config.RetryDelay):
 			case <-dlCtx.Done():
+				requeueOnShutdown()
 				return nil
 			}
 			download.IncrementRetry()
@@ -156,9 +171,10 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 		}
 
 		// Cancelled by the user or by shutdown: the subprocess was killed on
-		// purpose. Shutdown leaves the task processing; startup requeues it.
+		// purpose.
 		if dlCtx.Err() != nil {
 			dm.logger.Info("Download stopped", slog.String("id", download.ID))
+			requeueOnShutdown()
 			return nil
 		}
 

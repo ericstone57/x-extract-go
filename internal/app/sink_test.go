@@ -53,6 +53,14 @@ func (s *recordingSink) Deliver(_ context.Context, task *domain.Download) error 
 // the runner.
 func startQueue(t *testing.T, src source.Source) (*QueueManager, *DownloadManager, *infrastructure.SQLiteDownloadRepository) {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return startQueueCtx(t, ctx, src)
+}
+
+// startQueueCtx is startQueue with a context that ends the queue (shutdown).
+func startQueueCtx(t *testing.T, ctx context.Context, src source.Source) (*QueueManager, *DownloadManager, *infrastructure.SQLiteDownloadRepository) {
+	t.Helper()
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { repo.Close() })
@@ -60,8 +68,6 @@ func startQueue(t *testing.T, src source.Source) (*QueueManager, *DownloadManage
 	sources := source.NewRegistry(src)
 	dm := NewDownloadManager(repo, sources, &domain.DownloadConfig{BaseDir: t.TempDir()}, logger.Nop())
 	qm := NewQueueManager(repo, dm, sources, &domain.QueueConfig{CheckInterval: time.Hour}, nil, "", repo.Events)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	require.NoError(t, qm.Start(ctx))
 	return qm, dm, repo
 }
@@ -119,5 +125,20 @@ func TestCancelledRunKeepsCancelledStatus(t *testing.T) {
 		return ok
 	}, 5*time.Second, 10*time.Millisecond, "run did not stop")
 	saved := waitStatus(t, repo, task.ID, domain.StatusCancelled)
+	assert.Empty(t, saved.FilePath)
+}
+
+func TestShutdownRequeuesTheRunningTask(t *testing.T) {
+	ctx, shutdown := context.WithCancel(context.Background())
+	defer shutdown()
+	qm, _, repo := startQueueCtx(t, ctx, fileSource{block: make(chan struct{})})
+	task, err := qm.Submit(SubmitRequest{URL: "https://example.com/a"})
+	require.NoError(t, err)
+	waitStatus(t, repo, task.ID, domain.StatusProcessing)
+
+	shutdown()
+	qm.Stop()
+	saved := waitStatus(t, repo, task.ID, domain.StatusQueued)
+	assert.Nil(t, saved.StartedAt)
 	assert.Empty(t, saved.FilePath)
 }

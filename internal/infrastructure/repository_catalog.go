@@ -332,6 +332,8 @@ func (r *SQLiteDownloadRepository) QueryFiles(q domain.CatalogQuery) (*domain.Ca
 	return page, nil
 }
 func (r *SQLiteDownloadRepository) SetArchived(id string, archived bool) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	result := r.db.Model(&domain.CatalogTask{}).Where("id = ? AND status NOT IN ?", id, []string{"queued", "processing"}).Update("archived", archived)
 	if result.Error != nil {
 		return result.Error
@@ -343,6 +345,8 @@ func (r *SQLiteDownloadRepository) SetArchived(id string, archived bool) error {
 	return nil
 }
 func (r *SQLiteDownloadRepository) AddFileDestination(id string, dest domain.FileDestination) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	var taskID string
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var file domain.FileRecord

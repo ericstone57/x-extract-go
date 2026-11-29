@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
@@ -23,6 +24,10 @@ type SQLiteDownloadRepository struct {
 	ImportedSubdir string
 	// Events, if set, receives an event after every committed task write.
 	Events *events.Bus
+	// writeMu orders task writes with their events: without it two writes
+	// could commit in one order and publish in the other (say, a claim and a
+	// cancel), and listeners would keep the older state.
+	writeMu sync.Mutex
 }
 
 // published runs a write and, when it commits, publishes the event.
@@ -61,6 +66,8 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 
 // Create creates a new download
 func (r *SQLiteDownloadRepository) Create(download *domain.Download) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(download).Error; err != nil {
 			return err
@@ -87,6 +94,8 @@ func (r *SQLiteDownloadRepository) FindByURL(url string, statuses []domain.Downl
 
 // Update updates an existing download
 func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	// Use Update with explicit columns to ensure all fields are saved
 	updated := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -124,6 +133,8 @@ func taskColumns(d *domain.Download) map[string]interface{} {
 
 // Delete deletes a download by ID
 func (r *SQLiteDownloadRepository) Delete(id string) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Delete(&domain.Download{}, "id = ?", id).Error; err != nil {
 			return err
@@ -156,6 +167,8 @@ func (r *SQLiteDownloadRepository) FindByStatus(status domain.DownloadStatus) ([
 // This handles cases where the server was killed during download
 // Returns the number of downloads that were reset
 func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	var count int64
 	var ids []string
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -187,6 +200,8 @@ func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
 
 // Claim marks the next queued task of platform as processing under claimID.
 func (r *SQLiteDownloadRepository) Claim(platform domain.Platform, claimID string) (*domain.Download, error) {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	var claimed *domain.Download
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var d domain.Download
@@ -217,6 +232,8 @@ func (r *SQLiteDownloadRepository) Claim(platform domain.Platform, claimID strin
 
 // Cancel marks a task cancelled unless it already finished or was cancelled.
 func (r *SQLiteDownloadRepository) Cancel(id string) (bool, error) {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	changed := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&domain.Download{}).
@@ -236,6 +253,8 @@ func (r *SQLiteDownloadRepository) Cancel(id string) (bool, error) {
 
 // SaveClaimed writes a claimed task only while its claim still holds.
 func (r *SQLiteDownloadRepository) SaveClaimed(download *domain.Download) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&domain.Download{}).
 			Where("id = ? AND claim_id = ? AND status = ?", download.ID, download.ClaimID, domain.StatusProcessing).
@@ -535,6 +554,8 @@ func (r *SQLiteDownloadRepository) GetNearbyMessages(channelID, messageID string
 
 // UpdateMetadataIfUnchanged updates only metadata for an unchanged completed task.
 func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metadata string) (bool, error) {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	changed := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&domain.Download{}).Where("id = ? AND status = ? AND COALESCE(metadata, '') = ?", id, domain.StatusCompleted, previous).Updates(map[string]interface{}{"metadata": metadata, "updated_at": time.Now()})
@@ -555,6 +576,8 @@ func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metad
 
 // UpdateEagleState never overwrites task metadata or resurrects a deleted task.
 func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.EagleTaskState) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err

@@ -143,6 +143,9 @@ func TaskOption(task *domain.Download, key string) string {
 func (j *Job) Exec(ctx context.Context, onLine func(line string), name string, args ...string) error {
 	fmt.Fprintf(j.Log, "$ %s\n", ShellEscapeCommand(name, args...))
 	cmd := exec.CommandContext(ctx, name, args...)
+	killTree(cmd)
+	// If something still holds the output open after a kill, stop waiting.
+	cmd.WaitDelay = 5 * time.Second
 	if onLine == nil {
 		cmd.Stdout, cmd.Stderr = j.Log, j.Log
 		return cmd.Run()
