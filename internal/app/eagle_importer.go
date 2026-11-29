@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 	"github.com/yourusername/x-extract-go/internal/source"
-	"go.uber.org/zap"
 )
 
 // EagleImporter imports newly completed downloads into Eagle when Eagle's local
@@ -29,13 +29,13 @@ type EagleImporter struct {
 	logsDir      string
 	fileManifest *FileManifestService
 	api          *eagle.Client
-	logger       *zap.Logger
+	logger       *slog.Logger
 	mu           sync.Mutex
 }
 
 // NewEagleImporter creates an Eagle importer for completed downloads. It
 // records Eagle item IDs on the task through repo.
-func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *zap.Logger) *EagleImporter {
+func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *slog.Logger) *EagleImporter {
 	api := eagle.NewClient(config.APIEndpoint, config.APIToken, &http.Client{Timeout: 30 * time.Second})
 	manifest := NewFileManifestService(completedDir, incomingDir)
 	manifest.ImportedSubdir = config.ImportedSubdir
@@ -116,7 +116,7 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 	runID := fmt.Sprintf("auto-%s-%s", download.ID, time.Now().Format("20060102-150405"))
 	importLog, err := infrastructure.NewImportLogger(i.logsDir, runID, i.completedDir, false)
 	if err != nil && i.logger != nil {
-		i.logger.Warn("Failed to open Eagle import log", zap.String("download_id", download.ID), zap.Error(err))
+		i.logger.Warn("Failed to open Eagle import log", slog.String("download_id", download.ID), slog.Any("error", err))
 	}
 	if importLog != nil {
 		defer importLog.Close(0, 0)
@@ -253,7 +253,7 @@ func (i *EagleImporter) ImportDownload(ctx context.Context, download *domain.Dow
 		return fmt.Errorf("eagle import completed with %d imported, %d failed", imported, failed)
 	}
 	if i.logger != nil {
-		i.logger.Info("Eagle auto-import completed", zap.String("download_id", download.ID), zap.Int("imported", imported))
+		i.logger.Info("Eagle auto-import completed", slog.String("download_id", download.ID), slog.Int("imported", imported))
 	}
 	return nil
 }

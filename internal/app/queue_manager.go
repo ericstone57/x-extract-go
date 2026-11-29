@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
@@ -90,7 +89,7 @@ func (qm *QueueManager) Start(ctx context.Context) error {
 	// Reset any downloads that were stuck in processing state (server was killed)
 	if err := qm.resetOrphanedProcessing(); err != nil {
 		if qm.multiLogger != nil {
-			qm.multiLogger.LogAppError("Failed to reset orphaned processing downloads", zap.Error(err))
+			qm.multiLogger.LogAppError("Failed to reset orphaned processing downloads", slog.Any("error", err))
 		}
 	}
 
@@ -124,7 +123,7 @@ func (qm *QueueManager) resetOrphanedProcessing() error {
 	if count > 0 {
 		if qm.multiLogger != nil {
 			qm.multiLogger.LogQueueEvent("orphaned_processing_reset",
-				zap.Int64("count", count))
+				slog.Int64("count", count))
 		}
 	}
 	return nil
@@ -209,9 +208,9 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 	if existing != nil {
 		if qm.multiLogger != nil {
 			qm.multiLogger.LogQueueEvent("download_duplicate_skipped",
-				zap.String("existing_id", existing.ID),
-				zap.String("url", url),
-				zap.String("status", string(existing.Status)))
+				slog.String("existing_id", existing.ID),
+				slog.String("url", url),
+				slog.String("status", string(existing.Status)))
 		}
 		return existing, nil
 	}
@@ -228,17 +227,17 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 			exists, timedOut := fileExistsWithin(completed.FilePath, fileExistCheckTimeout)
 			if timedOut && qm.multiLogger != nil {
 				qm.multiLogger.LogQueueEvent("download_file_exists_check_timeout",
-					zap.String("download_id", completed.ID),
-					zap.String("url", url),
-					zap.String("file_path", completed.FilePath))
+					slog.String("download_id", completed.ID),
+					slog.String("url", url),
+					slog.String("file_path", completed.FilePath))
 			}
 			if exists {
 				// File exists, return existing completed download
 				if qm.multiLogger != nil {
 					qm.multiLogger.LogQueueEvent("download_already_completed",
-						zap.String("existing_id", completed.ID),
-						zap.String("url", url),
-						zap.String("file_path", completed.FilePath))
+						slog.String("existing_id", completed.ID),
+						slog.String("url", url),
+						slog.String("file_path", completed.FilePath))
 				}
 				return completed, nil
 			}
@@ -246,9 +245,9 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 		// File doesn't exist, proceed with new download
 		if qm.multiLogger != nil {
 			qm.multiLogger.LogQueueEvent("download_file_missing",
-				zap.String("download_id", completed.ID),
-				zap.String("url", url),
-				zap.String("file_path", completed.FilePath))
+				slog.String("download_id", completed.ID),
+				slog.String("url", url),
+				slog.String("file_path", completed.FilePath))
 		}
 	}
 
@@ -258,8 +257,8 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 		if foundFile := qm.findCompletedFile(src, url); foundFile != "" {
 			if qm.multiLogger != nil {
 				qm.multiLogger.LogQueueEvent("download_found_in_completed_dir",
-					zap.String("url", url),
-					zap.String("found_file", foundFile))
+					slog.String("url", url),
+					slog.String("found_file", foundFile))
 			}
 			// Create a completed download record so future checks can use the DB
 			download := domain.NewDownload(url, platform, mode)
@@ -289,10 +288,10 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 	// Log queue event
 	if qm.multiLogger != nil {
 		qm.multiLogger.LogQueueEvent("download_added",
-			zap.String("id", download.ID),
-			zap.String("url", url),
-			zap.String("platform", string(platform)),
-			zap.String("mode", string(mode)))
+			slog.String("id", download.ID),
+			slog.String("url", url),
+			slog.String("platform", string(platform)),
+			slog.String("mode", string(mode)))
 	}
 
 	return download, nil
@@ -330,7 +329,7 @@ func (qm *QueueManager) DeleteDownload(id string) error {
 		return fmt.Errorf("failed to delete download: %w", err)
 	}
 
-	qm.multiLogger.LogQueueEvent("download_deleted", zap.String("id", id))
+	qm.multiLogger.LogQueueEvent("download_deleted", slog.String("id", id))
 	return nil
 }
 

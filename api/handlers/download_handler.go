@@ -3,23 +3,23 @@ package handlers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"go.uber.org/zap"
 )
 
 // DownloadHandler handles download-related HTTP requests
 type DownloadHandler struct {
 	queueMgr    *app.QueueManager
 	downloadMgr *app.DownloadManager
-	logger      *zap.Logger
+	logger      *slog.Logger
 }
 
 // NewDownloadHandler creates a new download handler
-func NewDownloadHandler(queueMgr *app.QueueManager, downloadMgr *app.DownloadManager, logger *zap.Logger) *DownloadHandler {
+func NewDownloadHandler(queueMgr *app.QueueManager, downloadMgr *app.DownloadManager, logger *slog.Logger) *DownloadHandler {
 	return &DownloadHandler{
 		queueMgr:    queueMgr,
 		downloadMgr: downloadMgr,
@@ -54,7 +54,7 @@ func (h *DownloadHandler) AddDownload(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		h.logger.Error("Failed to add download", zap.Error(err))
+		h.logger.Error("Failed to add download", slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -96,7 +96,7 @@ func (h *DownloadHandler) ListDownloads(c *gin.Context) {
 
 	downloads, err := h.queueMgr.ListDownloads(filters)
 	if err != nil {
-		h.logger.Error("Failed to list downloads", zap.Error(err))
+		h.logger.Error("Failed to list downloads", slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -108,7 +108,7 @@ func (h *DownloadHandler) ListDownloads(c *gin.Context) {
 func (h *DownloadHandler) GetStats(c *gin.Context) {
 	stats, err := h.queueMgr.GetStats()
 	if err != nil {
-		h.logger.Error("Failed to get stats", zap.Error(err))
+		h.logger.Error("Failed to get stats", slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -121,7 +121,7 @@ func (h *DownloadHandler) CancelDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.downloadMgr.CancelDownload(id); err != nil {
-		h.logger.Error("Failed to cancel download", zap.String("id", id), zap.Error(err))
+		h.logger.Error("Failed to cancel download", slog.String("id", id), slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -134,7 +134,7 @@ func (h *DownloadHandler) RetryDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.downloadMgr.RetryDownload(c.Request.Context(), id); err != nil {
-		h.logger.Error("Failed to retry download", zap.String("id", id), zap.Error(err))
+		h.logger.Error("Failed to retry download", slog.String("id", id), slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -147,7 +147,7 @@ func (h *DownloadHandler) DeleteDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.queueMgr.DeleteDownload(id); err != nil {
-		h.logger.Error("Failed to delete download", zap.String("id", id), zap.Error(err))
+		h.logger.Error("Failed to delete download", slog.String("id", id), slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

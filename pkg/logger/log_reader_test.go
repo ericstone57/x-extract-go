@@ -60,3 +60,16 @@ func TestGetDownloadProgress_PercentProgressStillWins(t *testing.T) {
 	require.NotNil(t, progress)
 	assert.Equal(t, "42.5", progress.Percent)
 }
+
+func TestParseJSONLogLineReadsSlogAndOlderZapLines(t *testing.T) {
+	slogLine := parseJSONLogLine(`{"time":"2026-11-29T10:00:00.1+08:00","level":"WARN","msg":"Download attempt failed","id":"t1","attempt":2}`, CategoryApp)
+	assert.Equal(t, LogEntry{Timestamp: "2026-11-29T10:00:00.1+08:00", Level: "warn", Message: "Download attempt failed", Category: "app",
+		Fields: map[string]interface{}{"id": "t1", "attempt": float64(2)}}, slogLine)
+
+	zapLine := parseJSONLogLine(`{"level":"info","ts":"2026-11-28T15:57:36.171+0800","msg":"queue_started"}`, CategoryQueue)
+	assert.Equal(t, "2026-11-28T15:57:36.171+0800", zapLine.Timestamp)
+	assert.Equal(t, "queue_started", zapLine.Message)
+	assert.Nil(t, zapLine.Fields)
+
+	assert.Equal(t, "not json", parseJSONLogLine("not json", CategoryError).Message)
+}

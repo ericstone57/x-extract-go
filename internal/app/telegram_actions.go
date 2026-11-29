@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"go.uber.org/zap"
 )
 
 func (b *TelegramBotController) handleNaturalInput(ctx context.Context, chatID int64, text string) error {
@@ -357,7 +357,7 @@ func (b *TelegramBotController) deliverFiles(ctx context.Context, chatID int64, 
 			}
 			if err := b.sendDocument(ctx, chatID, f); err != nil {
 				deliveryErr = err
-				b.logger.Warn("Telegram file delivery failed", zap.String("task_id", id), zap.String("file_name", f.Name), zap.Error(err))
+				b.logger.Warn("Telegram file delivery failed", slog.String("task_id", id), slog.String("file_name", f.Name), slog.Any("error", err))
 				break
 			}
 			sent++

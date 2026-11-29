@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
@@ -24,13 +24,13 @@ import (
 type TelegramShortcutHandler struct {
 	queueMgr   *app.QueueManager
 	config     *domain.RemoteConfig
-	logger     *zap.Logger
+	logger     *slog.Logger
 	client     *http.Client
 	apiBaseURL string
 }
 
 // NewTelegramShortcutHandler creates a handler for Bot API-compatible Shortcut posts.
-func NewTelegramShortcutHandler(queueMgr *app.QueueManager, config *domain.RemoteConfig, logger *zap.Logger) *TelegramShortcutHandler {
+func NewTelegramShortcutHandler(queueMgr *app.QueueManager, config *domain.RemoteConfig, logger *slog.Logger) *TelegramShortcutHandler {
 	return &TelegramShortcutHandler{
 		queueMgr: queueMgr,
 		config:   config,
@@ -75,7 +75,7 @@ func (h *TelegramShortcutHandler) SendMessage(c *gin.Context) {
 	queued, skipped := h.queueLinksFromText(text)
 	forwarded, err := h.forwardSendMessage(c.Request.Context(), token, c.Request.PostForm)
 	if err != nil {
-		h.logger.Warn("Telegram Shortcut sendMessage forward failed", zap.Error(err))
+		h.logger.Warn("Telegram Shortcut sendMessage forward failed", slog.Any("error", err))
 		c.JSON(http.StatusBadGateway, gin.H{
 			"ok":          false,
 			"description": fmt.Sprintf("Telegram forward failed: %v", err),
@@ -105,7 +105,7 @@ func (h *TelegramShortcutHandler) queueLinksFromText(text string) ([]gin.H, []st
 	for _, rawURL := range urls {
 		download, err := h.queueMgr.Submit(app.SubmitRequest{URL: rawURL})
 		if err != nil {
-			h.logger.Warn("Telegram Shortcut queue failed", zap.String("url", rawURL), zap.Error(err))
+			h.logger.Warn("Telegram Shortcut queue failed", slog.String("url", rawURL), slog.Any("error", err))
 			skipped = append(skipped, rawURL)
 			continue
 		}

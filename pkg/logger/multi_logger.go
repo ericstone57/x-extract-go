@@ -1,14 +1,16 @@
 package logger
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
-
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 // LogCategory represents different log categories
@@ -20,13 +22,14 @@ const (
 	CategoryError LogCategory = "error" // Application errors only (JSON)
 )
 
-// MultiLogger provides categorized logging with separate, daily files.
-// Raw download output (stdout/stderr from yt-dlp/tdl) is written by the
-// downloaders directly, not through this logger.
+// MultiLogger writes each category to its own daily JSON file in LogsDir,
+// one slog record per line. Raw download output (stdout/stderr from
+// yt-dlp/tdl) is written by the downloaders directly, not through this
+// logger.
 type MultiLogger struct {
-	loggers map[LogCategory]*zap.Logger
-	files   []*dailyFile
-	config  MultiLoggerConfig
+	app, queue, errs *slog.Logger
+	files            []*dailyFile
+	config           MultiLoggerConfig
 }
 
 // MultiLoggerConfig contains configuration for multi-output logging
@@ -43,32 +46,31 @@ func NewMultiLogger(config MultiLoggerConfig) (*MultiLogger, error) {
 	if err := os.MkdirAll(config.LogsDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create logs directory: %w", err)
 	}
-	level, err := zapcore.ParseLevel(config.Level)
-	if err != nil {
-		level = zapcore.InfoLevel
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(strings.ToUpper(config.Level))); err != nil {
+		level = slog.LevelInfo
 	}
 
-	ml := &MultiLogger{loggers: make(map[LogCategory]*zap.Logger), config: config}
-	app := ml.core(CategoryApp, level)
-	errors := ml.core(CategoryError, zapcore.ErrorLevel)
-	ml.loggers[CategoryQueue] = zap.New(ml.core(CategoryQueue, level))
-	ml.loggers[CategoryError] = zap.New(errors)
+	ml := &MultiLogger{config: config}
+	errs := ml.handler(CategoryError, slog.LevelError)
+	ml.queue = slog.New(ml.handler(CategoryQueue, level))
+	ml.errs = slog.New(errs)
 	// The app logger keeps every message at the configured level; errors are
 	// also copied to the error log so it stays a focused view of failures.
-	ml.loggers[CategoryApp] = zap.New(zapcore.NewTee(app, errors))
+	ml.app = slog.New(tee{ml.handler(CategoryApp, level), errs})
 	return ml, nil
 }
 
-func (ml *MultiLogger) core(category LogCategory, level zapcore.Level) zapcore.Core {
-	encoderConfig := zap.NewProductionEncoderConfig()
-	encoderConfig.TimeKey = "ts"
-	encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	encoderConfig.MessageKey = "msg"
-	encoderConfig.LevelKey = "level"
-	encoderConfig.CallerKey = ""
+func (ml *MultiLogger) handler(category LogCategory, level slog.Level) slog.Handler {
 	file := &dailyFile{dir: ml.config.LogsDir, category: category}
 	ml.files = append(ml.files, file)
-	return zapcore.NewCore(zapcore.NewJSONEncoder(encoderConfig), file, level)
+	return slog.NewJSONHandler(file, &slog.HandlerOptions{Level: level})
+}
+
+// Nop returns a logger that discards everything, for tests and optional
+// collaborators.
+func Nop() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError + 1}))
 }
 
 // GetLogsDir returns the logs directory path
@@ -76,53 +78,70 @@ func (ml *MultiLogger) GetLogsDir() string {
 	return ml.config.LogsDir
 }
 
-// GetLogger returns the structured logger for a specific category
-func (ml *MultiLogger) GetLogger(category LogCategory) *zap.Logger {
-	if logger, ok := ml.loggers[category]; ok {
-		return logger
-	}
-	return ml.loggers[CategoryApp]
-}
-
 // App returns the general application logger.
-func (ml *MultiLogger) App() *zap.Logger { return ml.GetLogger(CategoryApp) }
+func (ml *MultiLogger) App() *slog.Logger { return ml.app }
 
-// Queue returns the queue logger (JSON format)
-func (ml *MultiLogger) Queue() *zap.Logger { return ml.GetLogger(CategoryQueue) }
+// Queue returns the queue logger.
+func (ml *MultiLogger) Queue() *slog.Logger { return ml.queue }
 
-// Error returns the error logger (JSON format)
-func (ml *MultiLogger) Error() *zap.Logger { return ml.GetLogger(CategoryError) }
+// Error returns the error logger.
+func (ml *MultiLogger) Error() *slog.Logger { return ml.errs }
 
 // LogAppError logs an application-level error (Go errors, panics)
-func (ml *MultiLogger) LogAppError(msg string, fields ...zap.Field) {
-	ml.Error().Error(msg, fields...)
+func (ml *MultiLogger) LogAppError(msg string, args ...any) {
+	ml.errs.Error(msg, args...)
 }
 
 // LogQueueEvent logs a queue lifecycle event with structured data
-func (ml *MultiLogger) LogQueueEvent(event string, fields ...zap.Field) {
-	ml.Queue().Info(event, fields...)
+func (ml *MultiLogger) LogQueueEvent(event string, args ...any) {
+	ml.queue.Info(event, args...)
 }
 
-// Sync flushes all loggers
-func (ml *MultiLogger) Sync() error {
-	var lastErr error
-	for _, f := range ml.files {
-		if err := f.Sync(); err != nil {
-			lastErr = err
-		}
-	}
-	return lastErr
-}
-
-// Close flushes and closes all log files.
+// Close closes all log files.
 func (ml *MultiLogger) Close() error {
-	var lastErr error
+	var errs []error
 	for _, f := range ml.files {
-		if err := f.Close(); err != nil {
-			lastErr = err
+		errs = append(errs, f.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// tee sends each record to every handler that accepts its level.
+type tee []slog.Handler
+
+func (t tee) Enabled(ctx context.Context, level slog.Level) bool {
+	for _, h := range t {
+		if h.Enabled(ctx, level) {
+			return true
 		}
 	}
-	return lastErr
+	return false
+}
+
+func (t tee) Handle(ctx context.Context, r slog.Record) error {
+	var errs []error
+	for _, h := range t {
+		if h.Enabled(ctx, r.Level) {
+			errs = append(errs, h.Handle(ctx, r.Clone()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (t tee) WithAttrs(attrs []slog.Attr) slog.Handler {
+	out := make(tee, len(t))
+	for i, h := range t {
+		out[i] = h.WithAttrs(attrs)
+	}
+	return out
+}
+
+func (t tee) WithGroup(name string) slog.Handler {
+	out := make(tee, len(t))
+	for i, h := range t {
+		out[i] = h.WithGroup(name)
+	}
+	return out
 }
 
 // dailyFile writes to <dir>/<category>-YYYYMMDD.log and switches to a new
@@ -157,15 +176,6 @@ func (f *dailyFile) Write(p []byte) (int, error) {
 		f.file, f.date = file, date
 	}
 	return f.file.Write(p)
-}
-
-func (f *dailyFile) Sync() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.file == nil {
-		return nil
-	}
-	return f.file.Sync()
 }
 
 func (f *dailyFile) Close() error {

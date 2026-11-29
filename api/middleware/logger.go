@@ -1,13 +1,12 @@
 package middleware
 
 import (
+	"log/slog"
 	"net/url"
 	"regexp"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 // botTokenPath matches the Telegram-style /bot<TOKEN>/ prefix used by Apple Shortcuts.
@@ -15,27 +14,28 @@ var botTokenPath = regexp.MustCompile(`^/bot[^/]+/`)
 
 // Logger records each request. Successful requests are logged at debug level so
 // dashboard polling does not flood the app log; secrets are never logged.
-func Logger(log *zap.Logger) gin.HandlerFunc {
+func Logger(log *slog.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		c.Next()
 
 		status := c.Writer.Status()
-		level := zapcore.DebugLevel
+		level := slog.LevelDebug
 		switch {
 		case status >= 500:
-			level = zapcore.ErrorLevel
+			level = slog.LevelError
 		case status >= 400:
-			level = zapcore.WarnLevel
+			level = slog.LevelWarn
 		}
-		if ce := log.Check(level, "HTTP request"); ce != nil {
-			ce.Write(
-				zap.String("method", c.Request.Method),
-				zap.String("path", redactPath(c.Request.URL.Path)),
-				zap.String("query", redactQuery(c.Request.URL.RawQuery)),
-				zap.Int("status", status),
-				zap.Duration("latency", time.Since(start)),
-				zap.String("client_ip", c.ClientIP()),
+		ctx := c.Request.Context()
+		if log.Enabled(ctx, level) {
+			log.LogAttrs(ctx, level, "HTTP request",
+				slog.String("method", c.Request.Method),
+				slog.String("path", redactPath(c.Request.URL.Path)),
+				slog.String("query", redactQuery(c.Request.URL.RawQuery)),
+				slog.Int("status", status),
+				slog.Duration("latency", time.Since(start)),
+				slog.String("client_ip", c.ClientIP()),
 			)
 		}
 	}

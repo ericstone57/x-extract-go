@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,8 +12,6 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
-
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/api"
 	"github.com/yourusername/x-extract-go/internal/app"
@@ -109,8 +108,7 @@ func runServer() {
 	}
 	defer multiLog.Close()
 
-	logAdapter := logger.NewLoggerAdapter(multiLog)
-	log := logAdapter.GetSingleLogger()
+	log := multiLog.App()
 
 	// --no-exit overrides the config value; useful when managed by launchd/systemd.
 	if *noExit {
@@ -118,24 +116,24 @@ func runServer() {
 	}
 
 	log.Info("Starting X-Extract server",
-		zap.String("version", "1.0.0"),
-		zap.String("host", config.Server.Host),
-		zap.Int("port", config.Server.Port),
-		zap.Bool("remote_enabled", config.Remote.Enabled),
-		zap.Bool("telegram_bot_enabled", config.Remote.TelegramBotEnabled),
-		zap.Bool("auto_exit_on_empty", config.Queue.AutoExitOnEmpty),
-		zap.Bool("telegram_takeout", config.Telegram.Takeout),
-		zap.String("telegram_profile", config.Telegram.Profile))
+		slog.String("version", "1.0.0"),
+		slog.String("host", config.Server.Host),
+		slog.Int("port", config.Server.Port),
+		slog.Bool("remote_enabled", config.Remote.Enabled),
+		slog.Bool("telegram_bot_enabled", config.Remote.TelegramBotEnabled),
+		slog.Bool("auto_exit_on_empty", config.Queue.AutoExitOnEmpty),
+		slog.Bool("telegram_takeout", config.Telegram.Takeout),
+		slog.String("telegram_profile", config.Telegram.Profile))
 
 	// Create directories
 	if err := createDirectories(config); err != nil {
-		log.Fatal("Failed to create directories", zap.Error(err))
+		fatal(log, "Failed to create directories", slog.Any("error", err))
 	}
 
 	// Initialize repository
 	repo, err := infrastructure.NewSQLiteDownloadRepository(config.Queue.DatabasePath)
 	if err != nil {
-		log.Fatal("Failed to initialize repository", zap.Error(err))
+		fatal(log, "Failed to initialize repository", slog.Any("error", err))
 	}
 	defer repo.Close()
 	repo.ImportedSubdir = config.Eagle.ImportedSubdir
@@ -174,7 +172,7 @@ func runServer() {
 	// Sinks receive every completed task, in this order.
 	if config.Eagle.AutoImport {
 		downloadMgr.AddSink(eagleImporter)
-		log.Info("Eagle auto-import enabled", zap.String("api_endpoint", config.Eagle.APIEndpoint))
+		log.Info("Eagle auto-import enabled", slog.String("api_endpoint", config.Eagle.APIEndpoint))
 	}
 
 	// Initialize queue manager
@@ -187,24 +185,24 @@ func runServer() {
 	// Start queue manager
 	if config.Download.AutoStartWorkers {
 		if err := queueMgr.Start(ctx); err != nil {
-			log.Fatal("Failed to start queue manager", zap.Error(err))
+			fatal(log, "Failed to start queue manager", slog.Any("error", err))
 		}
 	}
 
 	if config.Remote.TelegramBotEnabled {
 		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, bus, log)
 		if err != nil {
-			log.Fatal("Failed to initialize Telegram remote-control bot", zap.Error(err))
+			fatal(log, "Failed to initialize Telegram remote-control bot", slog.Any("error", err))
 		}
 		go func() {
 			if err := telegramBot.Run(ctx); err != nil && err != context.Canceled {
-				log.Error("Telegram remote-control bot stopped", zap.Error(err))
+				log.Error("Telegram remote-control bot stopped", slog.Any("error", err))
 			}
 		}()
 	}
 
 	// Setup HTTP router
-	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, config.Download.LogsDir(), config, bus)
+	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, log, config.Download.LogsDir(), config, bus)
 
 	// Create HTTP server
 	addr := fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port)
@@ -215,9 +213,9 @@ func runServer() {
 
 	// Start server in goroutine
 	go func() {
-		log.Info("HTTP server listening", zap.String("addr", addr))
+		log.Info("HTTP server listening", slog.String("addr", addr))
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatal("Failed to start server", zap.Error(err))
+			fatal(log, "Failed to start server", slog.Any("error", err))
 		}
 	}()
 
@@ -240,15 +238,22 @@ func runServer() {
 
 	// Stop queue manager
 	if err := queueMgr.Stop(); err != nil {
-		log.Error("Error stopping queue manager", zap.Error(err))
+		log.Error("Error stopping queue manager", slog.Any("error", err))
 	}
 
 	// Shutdown HTTP server
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Error("Server forced to shutdown", zap.Error(err))
+		log.Error("Server forced to shutdown", slog.Any("error", err))
 	}
 
 	log.Info("Server exited")
+}
+
+// fatal logs the failure and exits; the log is the only place a launchd
+// service's startup errors are visible.
+func fatal(log *slog.Logger, msg string, args ...any) {
+	log.Error(msg, args...)
+	os.Exit(1)
 }
 
 func createDirectories(config *domain.Config) error {
@@ -280,16 +285,16 @@ func createDirectories(config *domain.Config) error {
 
 // resolveToolBinary resolves an external tool binary path, auto-installing if needed.
 // It updates the binaryPath pointer in-place so the downloaders use the resolved path.
-func resolveToolBinary(log *zap.Logger, toolName string, binaryPath *string, binDir, version string, autoInstall, preferManaged bool) {
+func resolveToolBinary(log *slog.Logger, toolName string, binaryPath *string, binDir, version string, autoInstall, preferManaged bool) {
 	resolved, err := binmanager.ResolveOrInstall(toolName, *binaryPath, binDir, version, autoInstall, preferManaged)
 	if err != nil {
 		log.Warn("External tool not available",
-			zap.String("tool", toolName),
-			zap.Error(err))
+			slog.String("tool", toolName),
+			slog.Any("error", err))
 		return
 	}
 	*binaryPath = resolved
 	log.Info("Resolved external tool",
-		zap.String("tool", toolName),
-		zap.String("path", resolved))
+		slog.String("tool", toolName),
+		slog.String("path", resolved))
 }

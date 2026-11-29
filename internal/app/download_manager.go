@@ -5,25 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/sink"
 	"github.com/yourusername/x-extract-go/internal/source"
-	"go.uber.org/zap"
 )
 
 // DownloadManager manages download operations
 type DownloadManager struct {
-	repo               domain.DownloadRepository
-	sources            *source.Registry
-	config             *domain.DownloadConfig
-	logger             *zap.Logger
-	sinks              []sink.Sink
-	eagleImporter      *EagleImporter
-	platformLocks      map[domain.Platform]*sync.Mutex // held while a task of the platform runs
-	activeCancels      sync.Map                          // downloadID -> context.CancelFunc for running downloads
+	repo          domain.DownloadRepository
+	sources       *source.Registry
+	config        *domain.DownloadConfig
+	logger        *slog.Logger
+	sinks         []sink.Sink
+	eagleImporter *EagleImporter
+	platformLocks map[domain.Platform]*sync.Mutex // held while a task of the platform runs
+	activeCancels sync.Map                        // downloadID -> context.CancelFunc for running downloads
 }
 
 // NewDownloadManager creates a new download manager
@@ -31,7 +31,7 @@ func NewDownloadManager(
 	repo domain.DownloadRepository,
 	sources *source.Registry,
 	config *domain.DownloadConfig,
-	logger *zap.Logger,
+	logger *slog.Logger,
 ) *DownloadManager {
 	platformLocks := make(map[domain.Platform]*sync.Mutex)
 	for _, platform := range sources.Platforms() {
@@ -39,11 +39,11 @@ func NewDownloadManager(
 	}
 
 	return &DownloadManager{
-		repo:               repo,
-		sources:            sources,
-		config:             config,
-		logger:             logger,
-		platformLocks:      platformLocks,
+		repo:          repo,
+		sources:       sources,
+		config:        config,
+		logger:        logger,
+		platformLocks: platformLocks,
 	}
 }
 
@@ -91,20 +91,20 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 	save := func() bool {
 		err := dm.repo.SaveClaimed(download)
 		if errors.Is(err, domain.ErrNotClaimed) {
-			dm.logger.Info("Task changed while running, stopping", zap.String("id", download.ID))
+			dm.logger.Info("Task changed while running, stopping", slog.String("id", download.ID))
 			dlCancel()
 			return false
 		}
 		if err != nil {
-			dm.logger.Error("Failed to save task", zap.String("id", download.ID), zap.Error(err))
+			dm.logger.Error("Failed to save task", slog.String("id", download.ID), slog.Any("error", err))
 		}
 		return true
 	}
 
 	dm.logger.Info("Processing download",
-		zap.String("id", download.ID),
-		zap.String("url", download.URL),
-		zap.String("platform", string(download.Platform)))
+		slog.String("id", download.ID),
+		slog.String("url", download.URL),
+		slog.String("platform", string(download.Platform)))
 
 	src := dm.sources.Get(download.Platform)
 	if src == nil {
@@ -118,9 +118,9 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 	for attempt := 0; attempt <= dm.config.MaxRetries; attempt++ {
 		if attempt > 0 {
 			dm.logger.Info("Retrying download",
-				zap.String("id", download.ID),
-				zap.Int("attempt", attempt),
-				zap.Int("max_retries", dm.config.MaxRetries))
+				slog.String("id", download.ID),
+				slog.Int("attempt", attempt),
+				slog.Int("max_retries", dm.config.MaxRetries))
 			select {
 			case <-time.After(dm.config.RetryDelay):
 			case <-dlCtx.Done():
@@ -148,9 +148,9 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 				return nil
 			}
 			dm.logger.Info("Download completed",
-				zap.String("id", download.ID),
-				zap.String("url", download.URL),
-				zap.String("file", download.FilePath))
+				slog.String("id", download.ID),
+				slog.String("url", download.URL),
+				slog.String("file", download.FilePath))
 			dm.deliver(download)
 			return nil
 		}
@@ -158,17 +158,17 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 		// Cancelled by the user or by shutdown: the subprocess was killed on
 		// purpose. Shutdown leaves the task processing; startup requeues it.
 		if dlCtx.Err() != nil {
-			dm.logger.Info("Download stopped", zap.String("id", download.ID))
+			dm.logger.Info("Download stopped", slog.String("id", download.ID))
 			return nil
 		}
 
 		lastErr = err
 		noRetry := domain.IsNoRetryError(err)
 		dm.logger.Warn("Download attempt failed",
-			zap.String("id", download.ID),
-			zap.Int("attempt", attempt),
-			zap.Bool("no_retry", noRetry),
-			zap.Error(err))
+			slog.String("id", download.ID),
+			slog.Int("attempt", attempt),
+			slog.Bool("no_retry", noRetry),
+			slog.Any("error", err))
 		if noRetry {
 			break
 		}
@@ -177,9 +177,9 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 	download.MarkFailed(lastErr)
 	if save() {
 		dm.logger.Error("Download failed after retries",
-			zap.String("id", download.ID),
-			zap.String("url", download.URL),
-			zap.Error(lastErr))
+			slog.String("id", download.ID),
+			slog.String("url", download.URL),
+			slog.Any("error", lastErr))
 	}
 	return lastErr
 }
@@ -198,9 +198,9 @@ func (dm *DownloadManager) deliver(download *domain.Download) {
 			cancel()
 			if err != nil && dm.logger != nil {
 				dm.logger.Warn("Delivery skipped or failed",
-					zap.String("sink", s.Name()),
-					zap.String("id", task.ID),
-					zap.Error(err))
+					slog.String("sink", s.Name()),
+					slog.String("id", task.ID),
+					slog.Any("error", err))
 			}
 		}
 	}()
@@ -229,7 +229,7 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 		cancelFn.(context.CancelFunc)()
 	}
 
-	dm.logger.Info("Download cancelled", zap.String("id", id))
+	dm.logger.Info("Download cancelled", slog.String("id", id))
 	return nil
 }
 
@@ -272,7 +272,7 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 	}
 
 	if dm.logger != nil {
-		dm.logger.Info("Download queued for retry", zap.String("id", id))
+		dm.logger.Info("Download queued for retry", slog.String("id", id))
 	}
 	return nil
 }

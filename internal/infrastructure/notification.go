@@ -3,22 +3,22 @@ package infrastructure
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
-	"go.uber.org/zap"
 )
 
 // NotificationService handles sending notifications
 type NotificationService struct {
 	config *domain.NotificationConfig
-	logger *zap.Logger
+	logger *slog.Logger
 	send   func(title, message string) error // Send; replaced in tests
 }
 
 // NewNotificationService creates a new notification service
-func NewNotificationService(config *domain.NotificationConfig, logger *zap.Logger) *NotificationService {
+func NewNotificationService(config *domain.NotificationConfig, logger *slog.Logger) *NotificationService {
 	n := &NotificationService{
 		config: config,
 		logger: logger,
@@ -31,8 +31,8 @@ func NewNotificationService(config *domain.NotificationConfig, logger *zap.Logge
 func (n *NotificationService) Send(title, message string) error {
 	if !n.config.Enabled {
 		n.logger.Debug("Notifications disabled, skipping",
-			zap.String("title", title),
-			zap.String("message", message))
+			slog.String("title", title),
+			slog.String("message", message))
 		return nil
 	}
 
@@ -42,7 +42,7 @@ func (n *NotificationService) Send(title, message string) error {
 	case "notify-send":
 		return n.sendNotifySend(title, message)
 	default:
-		n.logger.Warn("Unknown notification method", zap.String("method", n.config.Method))
+		n.logger.Warn("Unknown notification method", slog.String("method", n.config.Method))
 		return nil
 	}
 }
@@ -64,14 +64,14 @@ func (n *NotificationService) sendOSAScript(title, message string) error {
 
 	if err := cmd.Run(); err != nil {
 		n.logger.Error("Failed to send notification",
-			zap.String("method", "osascript"),
-			zap.Error(err))
+			slog.String("method", "osascript"),
+			slog.Any("error", err))
 		return err
 	}
 
 	n.logger.Debug("Notification sent",
-		zap.String("title", title),
-		zap.String("message", message))
+		slog.String("title", title),
+		slog.String("message", message))
 
 	return nil
 }
@@ -82,14 +82,14 @@ func (n *NotificationService) sendNotifySend(title, message string) error {
 
 	if err := cmd.Run(); err != nil {
 		n.logger.Error("Failed to send notification",
-			zap.String("method", "notify-send"),
-			zap.Error(err))
+			slog.String("method", "notify-send"),
+			slog.Any("error", err))
 		return err
 	}
 
 	n.logger.Debug("Notification sent",
-		zap.String("title", title),
-		zap.String("message", message))
+		slog.String("title", title),
+		slog.String("message", message))
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/source"
@@ -154,9 +153,9 @@ func (d *Source) Download(ctx context.Context, job *source.Job) (*source.Result,
 		messageURL = fmt.Sprintf("https://t.me/c/%s/%s", extractTelegramChannel(download.URL), actualMsgID)
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_actual_message_id",
-				zap.String("download_id", download.ID),
-				zap.String("url_message_id", extractTelegramID(download.URL)),
-				zap.String("actual_message_id", actualMsgID))
+				slog.String("download_id", download.ID),
+				slog.String("url_message_id", extractTelegramID(download.URL)),
+				slog.String("actual_message_id", actualMsgID))
 		}
 	}
 
@@ -168,7 +167,7 @@ func (d *Source) Download(ctx context.Context, job *source.Job) (*source.Result,
 	if download.Mode == domain.ModeSingle {
 		messageData = d.fetchSingleMessageData(ctx, channel, msgID)
 	} else if messageData, err = d.extractMessageContent(ctx, messageURL); err != nil && d.eventLogger != nil {
-		d.eventLogger.LogAppError("Failed to extract message content", zap.String("url", messageURL), zap.Error(err))
+		d.eventLogger.LogAppError("Failed to extract message content", slog.String("url", messageURL), slog.Any("error", err))
 	}
 	return &source.Result{Files: files, Meta: d.buildTelegramMetadata(download.URL, messageData, nil)}, nil
 }
@@ -219,8 +218,8 @@ func (d *Source) buildTDLCommand(download *domain.Download, tempDir string) []st
 		args = append(args, "--takeout")
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_takeout_mode",
-				zap.String("download_id", download.ID),
-				zap.String("url", download.URL))
+				slog.String("download_id", download.ID),
+				slog.String("url", download.URL))
 		}
 	}
 
@@ -442,10 +441,10 @@ func (d *Source) resolveGroupedText(channelID, messageID, groupedID string) stri
 				if g.Text != "" {
 					if d.eventLogger != nil {
 						d.eventLogger.LogQueueEvent("telegram_grouped_text_found",
-							zap.String("channel", channelID),
-							zap.String("message_id", messageID),
-							zap.String("source_message_id", g.MessageID),
-							zap.String("grouped_id", groupedID))
+							slog.String("channel", channelID),
+							slog.String("message_id", messageID),
+							slog.String("source_message_id", g.MessageID),
+							slog.String("grouped_id", groupedID))
 					}
 					return g.Text
 				}
@@ -462,9 +461,9 @@ func (d *Source) resolveGroupedText(channelID, messageID, groupedID string) stri
 			if n.Text != "" {
 				if d.eventLogger != nil {
 					d.eventLogger.LogQueueEvent("telegram_nearby_text_found",
-						zap.String("channel", channelID),
-						zap.String("message_id", messageID),
-						zap.String("source_message_id", n.MessageID))
+						slog.String("channel", channelID),
+						slog.String("message_id", messageID),
+						slog.String("source_message_id", n.MessageID))
 				}
 				return n.Text
 			}
@@ -519,16 +518,16 @@ func (d *Source) extractMessageContent(ctx context.Context, url string) (*Telegr
 
 			if d.eventLogger != nil {
 				d.eventLogger.LogQueueEvent("telegram_export_with_filter",
-					zap.String("channel", channel),
-					zap.String("message_id", messageID),
-					zap.Int("cached_messages_count", len(cachedIDs)),
-					zap.String("action", "Exporting all messages, saving only new ones"))
+					slog.String("channel", channel),
+					slog.String("message_id", messageID),
+					slog.Int("cached_messages_count", len(cachedIDs)),
+					slog.String("action", "Exporting all messages, saving only new ones"))
 			}
 
 			// Export all messages from channel, but only save NEW ones
 			if err := d.exportAndSaveNewMessages(ctx, channel, cachedIDs); err != nil {
 				if d.eventLogger != nil {
-					d.eventLogger.LogAppError("Failed to export and save new messages", zap.Error(err))
+					d.eventLogger.LogAppError("Failed to export and save new messages", slog.Any("error", err))
 				}
 				// Fallback to single message export
 			} else {
@@ -542,13 +541,13 @@ func (d *Source) extractMessageContent(ctx context.Context, url string) (*Telegr
 			// No cache exists for this channel - export ALL messages and cache them
 			if d.eventLogger != nil {
 				d.eventLogger.LogQueueEvent("telegram_full_channel_export",
-					zap.String("channel", channel),
-					zap.String("message_id", messageID),
-					zap.String("action", "Exporting all messages from channel and caching"))
+					slog.String("channel", channel),
+					slog.String("message_id", messageID),
+					slog.String("action", "Exporting all messages from channel and caching"))
 			}
 			if err := d.exportAndCacheAllMessages(ctx, channel); err != nil {
 				if d.eventLogger != nil {
-					d.eventLogger.LogAppError("Failed to export channel for cache", zap.Error(err))
+					d.eventLogger.LogAppError("Failed to export channel for cache", slog.Any("error", err))
 				}
 				// Fallback to single message export
 			} else {
@@ -626,8 +625,8 @@ func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, c
 		// No new messages to save
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_no_new_messages",
-				zap.String("channel", channel),
-				zap.Int("cached_count", len(cachedIDs)))
+				slog.String("channel", channel),
+				slog.Int("cached_count", len(cachedIDs)))
 		}
 		return nil
 	}
@@ -639,9 +638,9 @@ func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, c
 
 	if d.eventLogger != nil {
 		d.eventLogger.LogQueueEvent("telegram_new_messages_cached",
-			zap.String("channel", channel),
-			zap.Int("new_messages_cached", newCount),
-			zap.Int("total_cached_before", len(cachedIDs)))
+			slog.String("channel", channel),
+			slog.Int("new_messages_cached", newCount),
+			slog.Int("total_cached_before", len(cachedIDs)))
 	}
 
 	return nil
@@ -702,8 +701,8 @@ func (d *Source) exportAndCacheAllMessages(ctx context.Context, channel string) 
 
 	if d.eventLogger != nil {
 		d.eventLogger.LogQueueEvent("telegram_all_messages_cached",
-			zap.String("channel", channel),
-			zap.Int("messages_cached", len(caches)))
+			slog.String("channel", channel),
+			slog.Int("messages_cached", len(caches)))
 	}
 
 	return nil
@@ -765,9 +764,9 @@ func (d *Source) fetchSingleMessageData(ctx context.Context, channel, messageID 
 	if err != nil {
 		if d.eventLogger != nil {
 			d.eventLogger.LogAppError("telegram single-mode narrow export failed",
-				zap.String("channel", channel),
-				zap.String("message_id", messageID),
-				zap.Error(err))
+				slog.String("channel", channel),
+				slog.String("message_id", messageID),
+				slog.Any("error", err))
 		}
 		return cachedData
 	}
@@ -833,7 +832,7 @@ func (d *Source) exportMessageFromTelegram(ctx context.Context, channel, message
 			})
 		}
 		if err := d.messageCacheRepo.SaveMessages(entries); err != nil && d.eventLogger != nil {
-			d.eventLogger.LogAppError("failed to cache Telegram album export", zap.Error(err))
+			d.eventLogger.LogAppError("failed to cache Telegram album export", slog.Any("error", err))
 		}
 	}
 
@@ -1029,7 +1028,7 @@ func (d *Source) UpdateChannelListIfNeeded(ctx context.Context) error {
 	shouldUpdate, err := d.channelRepo.ShouldUpdateChannelList(domain.ChannelUpdateMaxAge)
 	if err != nil {
 		if d.eventLogger != nil {
-			d.eventLogger.LogAppError("failed to check if channel list needs updating", zap.Error(err))
+			d.eventLogger.LogAppError("failed to check if channel list needs updating", slog.Any("error", err))
 		}
 		return nil // Don't block downloads on this error
 	}
@@ -1040,27 +1039,27 @@ func (d *Source) UpdateChannelListIfNeeded(ctx context.Context) error {
 
 	if d.eventLogger != nil {
 		d.eventLogger.LogQueueEvent("telegram_channel_update_start",
-			zap.String("reason", "channel list needs updating"))
+			slog.String("reason", "channel list needs updating"))
 	}
 
 	channels, err := d.FetchChannelList(ctx)
 	if err != nil {
 		if d.eventLogger != nil {
-			d.eventLogger.LogAppError("failed to fetch channel list", zap.Error(err))
+			d.eventLogger.LogAppError("failed to fetch channel list", slog.Any("error", err))
 		}
 		return nil // Don't block downloads on this error
 	}
 
 	if err := d.channelRepo.UpdateChannelList(channels); err != nil {
 		if d.eventLogger != nil {
-			d.eventLogger.LogAppError("failed to update channel list in database", zap.Error(err))
+			d.eventLogger.LogAppError("failed to update channel list in database", slog.Any("error", err))
 		}
 		return nil // Don't block downloads on this error
 	}
 
 	if d.eventLogger != nil {
 		d.eventLogger.LogQueueEvent("telegram_channel_update_complete",
-			zap.Int("channels_count", len(channels)))
+			slog.Int("channels_count", len(channels)))
 	}
 
 	return nil
@@ -1077,7 +1076,7 @@ func (d *Source) GetChannelName(channelID string) string {
 	if err != nil {
 		if d.eventLogger != nil {
 			d.eventLogger.LogAppError("failed to get channel name",
-				zap.Error(err), zap.String("channel_id", channelID))
+				slog.Any("error", err), slog.String("channel_id", channelID))
 		}
 		return channelID
 	}
@@ -1095,8 +1094,8 @@ func (d *Source) getExistingDownloadedFiles(download *domain.Download) []string 
 	if download.Metadata == "" {
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_metadata_empty",
-				zap.String("download_id", download.ID),
-				zap.String("url", download.URL))
+				slog.String("download_id", download.ID),
+				slog.String("url", download.URL))
 		}
 		return nil
 	}
@@ -1105,8 +1104,8 @@ func (d *Source) getExistingDownloadedFiles(download *domain.Download) []string 
 	if err := json.Unmarshal([]byte(download.Metadata), &metadata); err != nil {
 		if d.eventLogger != nil {
 			d.eventLogger.LogAppError("telegram_metadata_parse_error",
-				zap.String("download_id", download.ID),
-				zap.Error(err))
+				slog.String("download_id", download.ID),
+				slog.Any("error", err))
 		}
 		return nil
 	}
@@ -1115,8 +1114,8 @@ func (d *Source) getExistingDownloadedFiles(download *domain.Download) []string 
 	if !ok {
 		if d.eventLogger != nil {
 			d.eventLogger.LogQueueEvent("telegram_metadata_no_files_key",
-				zap.String("download_id", download.ID),
-				zap.String("metadata_keys", fmt.Sprintf("%v", metadataKeys(metadata))))
+				slog.String("download_id", download.ID),
+				slog.String("metadata_keys", fmt.Sprintf("%v", metadataKeys(metadata))))
 		}
 		return nil
 	}

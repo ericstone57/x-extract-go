@@ -71,7 +71,7 @@ func (m *mockRepo) FindByStatus(status domain.DownloadStatus) ([]*domain.Downloa
 	return downloads, nil
 }
 func (m *mockRepo) Claim(domain.Platform, string) (*domain.Download, error) { return nil, nil }
-func (m *mockRepo) SaveClaimed(*domain.Download) error                    { return nil }
+func (m *mockRepo) SaveClaimed(*domain.Download) error                      { return nil }
 func (m *mockRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
 	return m.downloads, nil
 }

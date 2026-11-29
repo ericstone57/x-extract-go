@@ -11,12 +11,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/source"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 // fileSource writes one file, after waiting on block if set.
@@ -58,7 +58,7 @@ func startQueue(t *testing.T, src source.Source) (*QueueManager, *DownloadManage
 	t.Cleanup(func() { repo.Close() })
 	repo.Events = events.NewBus()
 	sources := source.NewRegistry(src)
-	dm := NewDownloadManager(repo, sources, &domain.DownloadConfig{BaseDir: t.TempDir()}, zap.NewNop())
+	dm := NewDownloadManager(repo, sources, &domain.DownloadConfig{BaseDir: t.TempDir()}, logger.Nop())
 	qm := NewQueueManager(repo, dm, sources, &domain.QueueConfig{CheckInterval: time.Hour}, nil, "", repo.Events)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

@@ -64,12 +64,13 @@ make install-tools    # Install dev tools (golangci-lint)
 import (
     "context"
     "fmt"
+    "log/slog"
     "net/http"
-    "time"
 
     "github.com/gin-gonic/gin"
     "github.com/google/uuid"
-    "go.uber.org/zap"
+
+    "github.com/yourusername/x-extract-go/internal/domain"
 )
 ```
 
@@ -125,7 +126,8 @@ const (
 - Use `pkg/logger/MultiLogger` for topic-based structured logging (always enabled)
 - Log categories: `app` (JSON, configured level), `queue` (JSON), `error` (JSON, errors only), `download` (raw text), `stderr` (raw text)
 - Date-based files: `{category}-YYYYMMDD.log` in `$base_dir/logs/`
-- `LoggerAdapter` wraps MultiLogger for backward compatibility with `*zap.Logger`
+- Loggers are standard `*slog.Logger`s: `multiLog.App()` for general messages, `LogQueueEvent`/`LogAppError` for the queue and error logs. Pass attributes as `slog.String(...)`, errors as `slog.Any("error", err)`; tests use `logger.Nop()`
+- Keep to Go 1.21 APIs (CI builds with 1.21), e.g. no `slog.DiscardHandler` or `for range n`
 - Request context logging via middleware
 
 ### HTTP Handlers (Gin)
@@ -169,7 +171,7 @@ x-extract-go/
 │   ├── sink/              # Delivery plugin contract (Sink); Eagle import is one, added in cmd/server
 │   ├── events/            # Event bus: the repository publishes every committed task change
 │   └── infrastructure/    # SQLite repo, Eagle client, notifications, binmanager, import log
-├── pkg/logger/            # MultiLogger, LoggerAdapter, LogReader
+├── pkg/logger/            # MultiLogger (slog, daily files), LogReader
 └── web-dashboard/         # Next.js frontend (embedded via go:embed)
 ```
 

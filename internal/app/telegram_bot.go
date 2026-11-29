@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
-	"go.uber.org/zap"
 )
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
@@ -31,7 +31,7 @@ type TelegramBotController struct {
 	downloadMgr  *DownloadManager
 	fileManifest *FileManifestService
 	events       *events.Bus
-	logger       *zap.Logger
+	logger       *slog.Logger
 	client       *http.Client
 	allowedChats map[int64]bool
 	panels       sync.Map // chat ID -> serialized control-message state
@@ -46,7 +46,7 @@ func NewTelegramBotController(
 	downloadMgr *DownloadManager,
 	fileManifest *FileManifestService,
 	bus *events.Bus,
-	logger *zap.Logger,
+	logger *slog.Logger,
 ) (*TelegramBotController, error) {
 	allowedChats := make(map[int64]bool)
 	for _, chatID := range config.TelegramAllowedChatIDs {
@@ -80,7 +80,7 @@ func NewTelegramBotController(
 func (b *TelegramBotController) Run(ctx context.Context) error {
 	b.logger.Info("Starting Telegram remote-control bot")
 	if err := b.setBotCommands(ctx); err != nil {
-		b.logger.Warn("Telegram setMyCommands failed", zap.Error(err))
+		b.logger.Warn("Telegram setMyCommands failed", slog.Any("error", err))
 	}
 
 	notifyCtx, notifyCancel := context.WithCancel(ctx)
@@ -101,7 +101,7 @@ func (b *TelegramBotController) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			b.logger.Warn("Telegram getUpdates failed", zap.Error(err))
+			b.logger.Warn("Telegram getUpdates failed", slog.Any("error", err))
 			select {
 			case <-time.After(5 * time.Second):
 			case <-ctx.Done():
@@ -130,7 +130,7 @@ func (b *TelegramBotController) dispatchUpdate(ctx context.Context, update teleg
 func (b *TelegramBotController) handleUpdate(ctx context.Context, update telegramUpdate) {
 	if update.CallbackQuery != nil {
 		if err := b.handleCallbackQuery(ctx, *update.CallbackQuery); err != nil {
-			b.logger.Warn("Telegram callback handling failed", zap.Error(err))
+			b.logger.Warn("Telegram callback handling failed", slog.Any("error", err))
 		}
 		return
 	}
@@ -138,7 +138,7 @@ func (b *TelegramBotController) handleUpdate(ctx context.Context, update telegra
 		return
 	}
 	if err := b.handleMessage(ctx, *update.Message); err != nil {
-		b.logger.Warn("Telegram message handling failed", zap.Error(err))
+		b.logger.Warn("Telegram message handling failed", slog.Any("error", err))
 	}
 }
 
@@ -309,7 +309,7 @@ func (b *TelegramBotController) followTaskEvents(ctx context.Context) {
 		}
 		for chatID := range b.allowedChats {
 			if err := b.refreshPanel(ctx, chatID); err != nil {
-				b.logger.Debug("Telegram panel refresh failed", zap.Error(err))
+				b.logger.Debug("Telegram panel refresh failed", slog.Any("error", err))
 			}
 		}
 	}

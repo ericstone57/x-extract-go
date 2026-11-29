@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -215,7 +215,7 @@ func newTestTelegramBot(t *testing.T, repo *mockRepo) *TelegramBotController {
 		TelegramBotToken:       "test-token",
 		TelegramAllowedChatIDs: []int64{1234},
 	}
-	bot, err := NewTelegramBotController(config, newTestQueueManager(repo), nil, nil, nil, zap.NewNop())
+	bot, err := NewTelegramBotController(config, newTestQueueManager(repo), nil, nil, nil, logger.Nop())
 	require.NoError(t, err)
 
 	bot.client = &http.Client{

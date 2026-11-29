@@ -10,11 +10,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
@@ -60,7 +60,7 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 		completedDir,
 		incomingDir,
 		domain.EagleConfig{},
-		zap.NewNop(),
+		logger.Nop(),
 	)
 
 	router := gin.New()

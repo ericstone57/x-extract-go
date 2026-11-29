@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
-	"go.uber.org/zap"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestWatchNotifiesOncePerTransition(t *testing.T) {
 	bus := events.NewBus()
-	n := NewNotificationService(&domain.NotificationConfig{}, zap.NewNop())
+	n := NewNotificationService(&domain.NotificationConfig{}, logger.Nop())
 	sent := make(chan string, 10)
 	n.send = func(title, _ string) error { sent <- title; return nil }
 	ctx, cancel := context.WithCancel(context.Background())

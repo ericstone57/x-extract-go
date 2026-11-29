@@ -2,10 +2,10 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
@@ -21,7 +21,7 @@ func (qm *QueueManager) runPlatform(ctx context.Context, platform domain.Platfor
 		lock.Lock()
 		task, err := qm.repo.Claim(platform, uuid.NewString())
 		if err != nil {
-			qm.logError("Failed to claim a task", zap.String("platform", string(platform)), zap.Error(err))
+			qm.logError("Failed to claim a task", slog.String("platform", string(platform)), slog.Any("error", err))
 		}
 		if task != nil {
 			qm.runTask(ctx, task)
@@ -43,18 +43,18 @@ func (qm *QueueManager) runPlatform(ctx context.Context, platform domain.Platfor
 
 func (qm *QueueManager) runTask(ctx context.Context, task *domain.Download) {
 	qm.logQueue("download_dispatched",
-		zap.String("id", task.ID),
-		zap.String("url", task.URL),
-		zap.String("platform", string(task.Platform)))
+		slog.String("id", task.ID),
+		slog.String("url", task.URL),
+		slog.String("platform", string(task.Platform)))
 	if err := qm.downloadMgr.Run(ctx, task); err != nil {
-		qm.logQueue("download_failed", zap.String("id", task.ID), zap.Error(err))
-		qm.logError("Failed to process download", zap.String("id", task.ID), zap.Error(err))
+		qm.logQueue("download_failed", slog.String("id", task.ID), slog.Any("error", err))
+		qm.logError("Failed to process download", slog.String("id", task.ID), slog.Any("error", err))
 		return
 	}
 	qm.logQueue("download_completed",
-		zap.String("id", task.ID),
-		zap.String("status", string(task.Status)),
-		zap.String("file_path", task.FilePath))
+		slog.String("id", task.ID),
+		slog.String("status", string(task.Status)),
+		slog.String("file_path", task.FilePath))
 }
 
 // wakeOnQueued pokes the platform loops when a task becomes queued, so a
@@ -102,7 +102,7 @@ func (qm *QueueManager) watchEmpty(ctx context.Context) {
 		}
 		active, err := qm.repo.CountActive()
 		if err != nil {
-			qm.logError("Failed to count active downloads", zap.Error(err))
+			qm.logError("Failed to count active downloads", slog.Any("error", err))
 			continue
 		}
 		if active > 0 {
@@ -116,21 +116,21 @@ func (qm *QueueManager) watchEmpty(ctx context.Context) {
 		}
 		if qm.shouldAutoExit(emptySince) {
 			qm.logQueue("queue_auto_exit",
-				zap.String("reason", "empty_timeout"),
-				zap.Duration("wait_time", qm.config.EmptyWaitTime))
+				slog.String("reason", "empty_timeout"),
+				slog.Duration("wait_time", qm.config.EmptyWaitTime))
 			close(qm.exitChan)
 			return
 		}
 	}
 }
 
-func (qm *QueueManager) logQueue(event string, fields ...zap.Field) {
+func (qm *QueueManager) logQueue(event string, fields ...any) {
 	if qm.multiLogger != nil {
 		qm.multiLogger.LogQueueEvent(event, fields...)
 	}
 }
 
-func (qm *QueueManager) logError(msg string, fields ...zap.Field) {
+func (qm *QueueManager) logError(msg string, fields ...any) {
 	if qm.multiLogger != nil {
 		qm.multiLogger.LogAppError(msg, fields...)
 	}

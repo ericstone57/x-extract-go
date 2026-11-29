@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"go.uber.org/zap"
 )
 
 // FileHandler serves completed download files through scoped remote endpoints.
@@ -21,7 +21,7 @@ type FileHandler struct {
 	queueMgr     *app.QueueManager
 	fileManifest *app.FileManifestService
 	remoteConfig *domain.RemoteConfig
-	logger       *zap.Logger
+	logger       *slog.Logger
 }
 
 // NewFileHandler creates a new file handler.
@@ -31,7 +31,7 @@ func NewFileHandler(
 	completedDir string,
 	incomingDir string,
 	eagleConfig domain.EagleConfig,
-	logger *zap.Logger,
+	logger *slog.Logger,
 ) *FileHandler {
 	fileManifest := app.NewFileManifestService(completedDir, incomingDir)
 	fileManifest.ImportedSubdir = eagleConfig.ImportedSubdir
@@ -116,7 +116,7 @@ func (h *FileHandler) SendFiles(c *gin.Context) {
 		sent, err := h.sendFilesToTelegram(c.Request.Context(), selected)
 		if err != nil {
 			if h.logger != nil {
-				h.logger.Error("Failed to send files", zap.Error(err))
+				h.logger.Error("Failed to send files", slog.Any("error", err))
 			}
 			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error(), "sent": sent})
 			return

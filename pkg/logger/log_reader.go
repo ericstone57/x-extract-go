@@ -183,23 +183,43 @@ func (lr *LogReader) ReadLogs(category LogCategory, date time.Time, limit int) (
 			// Raw text format (download logs)
 			entry = lr.parseRawLogLine(line, category)
 		} else {
-			// JSON format (queue, error logs)
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				// Fallback for malformed JSON
-				entry = LogEntry{
-					Timestamp: "",
-					Level:     "info",
-					Message:   line,
-					Category:  string(category),
-				}
-			}
-			entry.Category = string(category)
+			entry = parseJSONLogLine(line, category)
 		}
 
 		entries = append(entries, entry)
 	}
 
 	return entries, nil
+}
+
+// parseJSONLogLine reads one structured log line. It accepts slog's keys
+// (time, level, msg) and those of files written before the switch to slog
+// (ts, msg); every other key becomes a field. A line that is not JSON is
+// kept as the message.
+func parseJSONLogLine(line string, category LogCategory) LogEntry {
+	entry := LogEntry{Level: "info", Message: line, Category: string(category)}
+	var raw map[string]interface{}
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		return entry
+	}
+	take := func(keys ...string) string {
+		for _, key := range keys {
+			if value, ok := raw[key].(string); ok {
+				delete(raw, key)
+				return value
+			}
+		}
+		return ""
+	}
+	entry.Timestamp = take("time", "ts", "timestamp")
+	if level := take("level"); level != "" {
+		entry.Level = strings.ToLower(level)
+	}
+	entry.Message = take("msg", "message")
+	if len(raw) > 0 {
+		entry.Fields = raw
+	}
+	return entry
 }
 
 // parseRawLogLine parses a raw text log line into a LogEntry

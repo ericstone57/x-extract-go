@@ -11,11 +11,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestTelegramShortcutSendMessageQueuesAndForwards(t *testing.T) {
@@ -41,7 +41,7 @@ func TestTelegramShortcutSendMessageQueuesAndForwards(t *testing.T) {
 		TelegramBotToken:       "123:ABC",
 		TelegramAllowedChatIDs: []int64{1234},
 	}
-	handler := NewTelegramShortcutHandler(queueMgr, config, zap.NewNop())
+	handler := NewTelegramShortcutHandler(queueMgr, config, logger.Nop())
 	handler.apiBaseURL = telegramAPI.URL
 
 	router := gin.New()
@@ -93,7 +93,7 @@ func TestTelegramShortcutSendMessageRejectsWrongToken(t *testing.T) {
 	handler := NewTelegramShortcutHandler(queueMgr, &domain.RemoteConfig{
 		TelegramBotToken:       "123:ABC",
 		TelegramAllowedChatIDs: []int64{1234},
-	}, zap.NewNop())
+	}, logger.Nop())
 
 	router := gin.New()
 	router.POST("/bot:token/sendMessage", handler.SendMessage)

@@ -14,7 +14,7 @@ func TestAppLoggerKeepsInfoAndCopiesErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := NewLoggerAdapter(ml).GetSingleLogger()
+	log := ml.App()
 	log.Debug("hidden debug")
 	log.Info("visible info")
 	log.Error("visible error")

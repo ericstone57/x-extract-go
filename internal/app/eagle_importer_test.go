@@ -10,11 +10,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
@@ -64,7 +64,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 		MaxRetries:     1,
 		MoveOnSuccess:  true,
 		ImportedSubdir: "imported",
-	}, completedDir, incomingDir, logsDir, zap.NewNop())
+	}, completedDir, incomingDir, logsDir, logger.Nop())
 
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestEagleImporterChecksAvailabilityBeforeImport(t *testing.T) {
 		MaxRetries:     1,
 		MoveOnSuccess:  true,
 		ImportedSubdir: "imported",
-	}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
+	}, completedDir, t.TempDir(), t.TempDir(), logger.Nop())
 
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
@@ -155,7 +155,7 @@ func TestEagleImporterKeepsReturnedIDsWhenBatchCountDoesNotMatch(t *testing.T) {
 	require.NoError(t, err)
 	defer repo.Close()
 	require.NoError(t, repo.Create(download))
-	importer := NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: server.URL, MaxRetries: 1}, completedDir, t.TempDir(), t.TempDir(), zap.NewNop())
+	importer := NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: server.URL, MaxRetries: 1}, completedDir, t.TempDir(), t.TempDir(), logger.Nop())
 	require.ErrorContains(t, importer.ImportDownload(context.Background(), download), "without guessing")
 	saved, err := repo.FindByID(download.ID)
 	require.NoError(t, err)

@@ -11,7 +11,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
-	"go.uber.org/zap"
+	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestRefreshCaptionHandlerRejectsIneligibleTasks(t *testing.T) {
@@ -36,8 +36,8 @@ func TestRefreshCaptionHandlerRejectsIneligibleTasks(t *testing.T) {
 				require.NoError(t, repo.Create(download))
 			}
 			config := domain.DefaultConfig()
-			manager := app.NewDownloadManager(repo, nil, &config.Download, zap.NewNop())
-			handler := NewDownloadHandler(nil, manager, zap.NewNop())
+			manager := app.NewDownloadManager(repo, nil, &config.Download, logger.Nop())
+			handler := NewDownloadHandler(nil, manager, logger.Nop())
 			router := gin.New()
 			router.POST("/api/v1/downloads/:id/refresh-caption", handler.RefreshCaption)
 			response := httptest.NewRecorder()

@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
-	"github.com/yourusername/x-extract-go/pkg/logger"
 	dashboard "github.com/yourusername/x-extract-go/web-dashboard"
 )
 
@@ -39,7 +39,7 @@ var staticContentTypes = map[string]string{
 func SetupRouterWithConfig(
 	queueMgr *app.QueueManager,
 	downloadMgr *app.DownloadManager,
-	logAdapter *logger.LoggerAdapter,
+	log *slog.Logger,
 	logsDir string,
 	config *domain.Config,
 	bus *events.Bus,
@@ -50,8 +50,8 @@ func SetupRouterWithConfig(
 	router := gin.New()
 
 	// Middleware
-	router.Use(middleware.Logger(logAdapter.GetSingleLogger()))
-	router.Use(middleware.Recovery(logAdapter.GetSingleLogger()))
+	router.Use(middleware.Logger(log))
+	router.Use(middleware.Recovery(log))
 	router.Use(middleware.CORSWithOrigins(config.Remote.AllowedOrigins))
 
 	// Health endpoints
@@ -61,7 +61,7 @@ func SetupRouterWithConfig(
 
 	// Apple Shortcuts can post Telegram Bot API-shaped requests here by changing
 	// only the host from api.telegram.org to this server.
-	telegramShortcutHandler := handlers.NewTelegramShortcutHandler(queueMgr, &config.Remote, logAdapter.GetSingleLogger())
+	telegramShortcutHandler := handlers.NewTelegramShortcutHandler(queueMgr, &config.Remote, log)
 	router.POST("/bot:token/sendMessage", telegramShortcutHandler.SendMessage)
 
 	// API v1 routes
@@ -69,14 +69,14 @@ func SetupRouterWithConfig(
 	v1.Use(middleware.RemoteAuth(config.Remote))
 	{
 		// Download endpoints
-		downloadHandler := handlers.NewDownloadHandler(queueMgr, downloadMgr, logAdapter.GetSingleLogger())
+		downloadHandler := handlers.NewDownloadHandler(queueMgr, downloadMgr, log)
 		fileHandler := handlers.NewFileHandler(
 			queueMgr,
 			&config.Remote,
 			config.Download.CompletedDir(),
 			config.Download.IncomingDir(),
 			config.Eagle,
-			logAdapter.GetSingleLogger(),
+			log,
 		)
 		logHandler := handlers.NewLogHandler(logsDir)
 		downloads := v1.Group("/downloads")
@@ -103,7 +103,7 @@ func SetupRouterWithConfig(
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
 		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 5 * time.Second}), filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
-		thumbnailHandler.SetLogger(logAdapter.GetSingleLogger())
+		thumbnailHandler.SetLogger(log)
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
