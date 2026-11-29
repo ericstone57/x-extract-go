@@ -1,0 +1,14 @@
+# Cloudflare Worker for the x-extract hosted queue. See README.md.
+name = "x-extract-queue"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Secrets (never put them in this file):
+#   wrangler secret put CLIENT_TOKEN
+#   wrangler secret put WORKER_TOKEN
+
+[[d1_databases]]
+binding = "DB"
+database_name = "x-extract-queue"
+# Run `wrangler d1 create x-extract-queue` and paste the database_id it prints here.
+database_id = "00000000-0000-0000-0000-000000000000"
