@@ -17,6 +17,7 @@ import (
 	"github.com/yourusername/x-extract-go/api"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/binmanager"
 	"github.com/yourusername/x-extract-go/pkg/logger"
@@ -144,8 +145,14 @@ func runServer() {
 	defer repo.Close()
 	repo.ImportedSubdir = config.Eagle.ImportedSubdir
 
-	// Initialize notification service
-	notifier := infrastructure.NewNotificationService(&config.Notification, log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Every committed task change is published here; the dashboard stream,
+	// the Telegram panel and desktop notifications follow it.
+	bus := events.NewBus()
+	repo.Events = bus
+	go infrastructure.NewNotificationService(&config.Notification, log).Watch(ctx, bus)
 
 	// Resolve external tool binaries (yt-dlp, tdl, gallery-dl)
 	binDir := config.Download.BinDirectory()
@@ -158,7 +165,7 @@ func runServer() {
 	sources := app.NewSources(config, repo, multiLog)
 
 	// Initialize download manager
-	downloadMgr := app.NewDownloadManager(repo, sources, notifier, &config.Download, log)
+	downloadMgr := app.NewDownloadManager(repo, sources, &config.Download, log)
 	eagleImporter := app.NewEagleImporter(
 		repo,
 		&config.Eagle,
@@ -183,9 +190,6 @@ func runServer() {
 	fileManifest.SetEagleAPI(config.Eagle.APIEndpoint, config.Eagle.APIToken)
 
 	// Start queue manager
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	if config.Download.AutoStartWorkers {
 		if err := queueMgr.Start(ctx); err != nil {
 			log.Fatal("Failed to start queue manager", zap.Error(err))
@@ -193,7 +197,7 @@ func runServer() {
 	}
 
 	if config.Remote.TelegramBotEnabled {
-		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, log)
+		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, bus, log)
 		if err != nil {
 			log.Fatal("Failed to initialize Telegram remote-control bot", zap.Error(err))
 		}
@@ -205,7 +209,7 @@ func runServer() {
 	}
 
 	// Setup HTTP router
-	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, config.Download.LogsDir(), config)
+	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, config.Download.LogsDir(), config, bus)
 
 	// Create HTTP server
 	addr := fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port)

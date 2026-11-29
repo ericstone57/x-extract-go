@@ -26,7 +26,7 @@ func newPersistentBot(t *testing.T) (*TelegramBotController, *infrastructure.SQL
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Close() })
 	qm := NewQueueManager(repo, nil, testSources(), &domain.QueueConfig{}, nil, "")
-	b, err := NewTelegramBotController(&domain.RemoteConfig{TelegramBotToken: "test", TelegramAllowedChatIDs: []int64{1234}}, qm, nil, nil, zap.NewNop())
+	b, err := NewTelegramBotController(&domain.RemoteConfig{TelegramBotToken: "test", TelegramAllowedChatIDs: []int64{1234}}, qm, nil, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	recordTelegramAPICalls(b)
 	return b, repo
@@ -97,7 +97,7 @@ func TestTelegramStatusUpdatesOneMessageAndSurvivesRestart(t *testing.T) {
 	require.NoError(t, repo.Update(d))
 	require.NoError(t, b.refreshPanel(context.Background(), 1234))
 	require.Contains(t, lastTelegramCall(t, *calls, "editMessageText").Payload["text"], "Completed")
-	b2, err := NewTelegramBotController(b.config, b.queueMgr, nil, nil, zap.NewNop())
+	b2, err := NewTelegramBotController(b.config, b.queueMgr, nil, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	calls2 := recordTelegramAPICalls(b2)
 	require.NoError(t, b2.handleCommand(context.Background(), 1234, "/files"))

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -338,10 +339,12 @@ func (r *SQLiteDownloadRepository) SetArchived(id string, archived bool) error {
 	if result.RowsAffected != 1 {
 		return fmt.Errorf("only inactive tasks can be archived")
 	}
+	r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: id})
 	return nil
 }
 func (r *SQLiteDownloadRepository) AddFileDestination(id string, dest domain.FileDestination) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	var taskID string
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var file domain.FileRecord
 		if err := tx.First(&file, "id = ?", id).Error; err != nil {
 			return err
@@ -361,6 +364,11 @@ func (r *SQLiteDownloadRepository) AddFileDestination(id string, dest domain.Fil
 		} else if err != nil {
 			return err
 		}
+		taskID = task.ID
 		return r.syncCatalog(tx, &task)
 	})
+	if err == nil && taskID != "" {
+		r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: taskID})
+	}
+	return err
 }

@@ -43,7 +43,7 @@ func TestCompletedTaskIsDeliveredToEverySinkInOrder(t *testing.T) {
 	require.NoError(t, err)
 	defer repo.Close()
 	config := &domain.DownloadConfig{BaseDir: t.TempDir()}
-	dm := NewDownloadManager(repo, source.NewRegistry(fileSource{}), infrastructure.NewNotificationService(&domain.NotificationConfig{}, zap.NewNop()), config, zap.NewNop())
+	dm := NewDownloadManager(repo, source.NewRegistry(fileSource{}), config, zap.NewNop())
 	got := make(chan *domain.Download, 2)
 	// A failing sink does not stop the next one or fail the task.
 	dm.AddSink(&recordingSink{name: "first", got: got, err: errors.New("offline")})

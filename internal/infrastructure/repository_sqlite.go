@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -19,6 +20,16 @@ type SQLiteDownloadRepository struct {
 	// ImportedSubdir is the Eagle import folder next to completed files
 	// (config eagle.imported_subdir); empty means the default.
 	ImportedSubdir string
+	// Events, if set, receives an event after every committed task write.
+	Events *events.Bus
+}
+
+// published runs a write and, when it commits, publishes the event.
+func (r *SQLiteDownloadRepository) published(err error, e events.Event) error {
+	if err == nil {
+		r.Events.Publish(e)
+	}
+	return err
 }
 
 // NewSQLiteDownloadRepository creates a new SQLite repository
@@ -49,12 +60,12 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 
 // Create creates a new download
 func (r *SQLiteDownloadRepository) Create(download *domain.Download) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(download).Error; err != nil {
 			return err
 		}
 		return r.syncCatalog(tx, download)
-	})
+	}), events.Changed(download))
 }
 
 // FindByURL finds the most recent download matching the URL with any of the given statuses.
@@ -76,7 +87,8 @@ func (r *SQLiteDownloadRepository) FindByURL(url string, statuses []domain.Downl
 // Update updates an existing download
 func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 	// Use Update with explicit columns to ensure all fields are saved
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	updated := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(download).Updates(map[string]interface{}{
 			"status":        download.Status,
 			"file_path":     download.FilePath,
@@ -94,18 +106,23 @@ func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 		if result.RowsAffected == 0 {
 			return nil
 		}
+		updated = true
 		return r.syncCatalogID(tx, download.ID)
 	})
+	if err == nil && updated {
+		r.Events.Publish(events.Changed(download))
+	}
+	return err
 }
 
 // Delete deletes a download by ID
 func (r *SQLiteDownloadRepository) Delete(id string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Delete(&domain.Download{}, "id = ?", id).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&domain.CatalogTask{}, "id = ?", id).Error
-	})
+	}), events.Event{Kind: events.TaskDeleted, TaskID: id})
 }
 
 // FindByID finds a download by ID
@@ -130,8 +147,8 @@ func (r *SQLiteDownloadRepository) FindByStatus(status domain.DownloadStatus) ([
 // Returns the number of downloads that were reset
 func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
 	var count int64
+	var ids []string
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		var ids []string
 		if err := tx.Model(&domain.Download{}).Where("status = ?", domain.StatusProcessing).Pluck("id", &ids).Error; err != nil {
 			return err
 		}
@@ -150,6 +167,11 @@ func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		for _, id := range ids {
+			r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: id, Status: domain.StatusQueued})
+		}
+	}
 	return count, err
 }
 
@@ -458,6 +480,9 @@ func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metad
 		}
 		return nil
 	})
+	if err == nil && changed {
+		r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: id})
+	}
 	return changed, err
 }
 
@@ -467,7 +492,7 @@ func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.Eag
 	if err != nil {
 		return err
 	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&domain.Download{}).Where("id = ? AND status = ?", id, domain.StatusCompleted).Updates(map[string]interface{}{"eagle_state": string(data), "updated_at": time.Now()})
 		if result.Error != nil {
 			return result.Error
@@ -476,5 +501,5 @@ func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.Eag
 			return fmt.Errorf("task changed or was deleted while saving Eagle state")
 		}
 		return r.syncCatalogID(tx, id)
-	})
+	}), events.Event{Kind: events.TaskChanged, TaskID: id})
 }

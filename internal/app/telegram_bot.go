@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"go.uber.org/zap"
 )
 
@@ -29,6 +30,7 @@ type TelegramBotController struct {
 	queueMgr     *QueueManager
 	downloadMgr  *DownloadManager
 	fileManifest *FileManifestService
+	events       *events.Bus
 	logger       *zap.Logger
 	client       *http.Client
 	allowedChats map[int64]bool
@@ -43,6 +45,7 @@ func NewTelegramBotController(
 	queueMgr *QueueManager,
 	downloadMgr *DownloadManager,
 	fileManifest *FileManifestService,
+	bus *events.Bus,
 	logger *zap.Logger,
 ) (*TelegramBotController, error) {
 	allowedChats := make(map[int64]bool)
@@ -65,6 +68,7 @@ func NewTelegramBotController(
 		queueMgr:     queueMgr,
 		downloadMgr:  downloadMgr,
 		fileManifest: fileManifest,
+		events:       bus,
 		logger:       logger,
 		client:       &http.Client{Timeout: 5 * time.Minute},
 		allowedChats: allowedChats,
@@ -81,7 +85,9 @@ func (b *TelegramBotController) Run(ctx context.Context) error {
 
 	notifyCtx, notifyCancel := context.WithCancel(ctx)
 	defer notifyCancel()
-	go b.notifyStatusChanges(notifyCtx)
+	if b.events != nil {
+		go b.followTaskEvents(notifyCtx)
+	}
 
 	for {
 		select {
@@ -279,15 +285,27 @@ func (b *TelegramBotController) downloadFiles(ctx context.Context, download *dom
 	return b.fileManifest.BuildContext(ctx, download)
 }
 
-// Refresh only an existing control message; never broadcast task events to all chats.
-func (b *TelegramBotController) notifyStatusChanges(ctx context.Context) {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+// panelRefreshDelay batches the burst of events one download produces
+// (processing, retries, completed, Eagle state) into a single panel edit.
+const panelRefreshDelay = 2 * time.Second
+
+// followTaskEvents refreshes the existing control message when tasks change.
+// It never sends new messages, so task events are not broadcast to chats.
+func (b *TelegramBotController) followTaskEvents(ctx context.Context) {
+	ch, stop := b.events.Subscribe(64)
+	defer stop()
+	var due <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ch:
+			if due == nil {
+				due = time.After(panelRefreshDelay)
+			}
+			continue
+		case <-due:
+			due = nil
 		}
 		for chatID := range b.allowedChats {
 			if err := b.refreshPanel(ctx, chatID); err != nil {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/sink"
 	"github.com/yourusername/x-extract-go/internal/source"
 	"go.uber.org/zap"
@@ -18,7 +17,6 @@ import (
 type DownloadManager struct {
 	repo               domain.DownloadRepository
 	sources            *source.Registry
-	notifier           *infrastructure.NotificationService
 	config             *domain.DownloadConfig
 	logger             *zap.Logger
 	sinks              []sink.Sink
@@ -32,7 +30,6 @@ type DownloadManager struct {
 func NewDownloadManager(
 	repo domain.DownloadRepository,
 	sources *source.Registry,
-	notifier *infrastructure.NotificationService,
 	config *domain.DownloadConfig,
 	logger *zap.Logger,
 ) *DownloadManager {
@@ -47,7 +44,6 @@ func NewDownloadManager(
 	return &DownloadManager{
 		repo:               repo,
 		sources:            sources,
-		notifier:           notifier,
 		config:             config,
 		logger:             logger,
 		platformSemaphores: platformSemaphores,
@@ -133,15 +129,11 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 		zap.String("url", download.URL),
 		zap.String("platform", string(download.Platform)))
 
-	// Send notification
-	dm.notifier.NotifyDownloadStarted(download.URL, download.Platform)
-
 	src := dm.sources.Get(download.Platform)
 	if src == nil {
 		err := fmt.Errorf("no downloader for platform: %s", download.Platform)
 		download.MarkFailed(err)
 		dm.repo.Update(download)
-		dm.notifier.NotifyDownloadFailed(download.URL, download.Platform, err)
 		return err
 	}
 
@@ -195,7 +187,6 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 				zap.String("url", download.URL),
 				zap.String("file", download.FilePath))
 
-			dm.notifier.NotifyDownloadCompleted(download.URL, download.Platform)
 			dm.deliver(download)
 			return nil
 		}
@@ -229,7 +220,6 @@ func (dm *DownloadManager) ProcessDownload(ctx context.Context, download *domain
 			zap.String("id", download.ID),
 			zap.String("url", download.URL),
 			zap.Error(lastErr))
-		dm.notifier.NotifyDownloadFailed(download.URL, download.Platform, lastErr)
 	}
 	return lastErr
 }

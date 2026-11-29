@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 )
 
 func setupTestRepo(t *testing.T) (*SQLiteDownloadRepository, func()) {
@@ -328,4 +329,25 @@ func TestEagleStateMigratesOldDatabaseAndSurvivesRestart(t *testing.T) {
 	require.Equal(t, domain.StatusCompleted, after.Status)
 	require.NoError(t, repo.Delete(download.ID))
 	require.Error(t, repo.UpdateEagleState(download.ID, state))
+}
+
+func TestRepositoryPublishesCommittedWrites(t *testing.T) {
+	repo, err := NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+	repo.Events = events.NewBus()
+	ch, stop := repo.Events.Subscribe(10)
+	defer stop()
+
+	d := domain.NewDownload("https://x.com/a/status/1", domain.PlatformX, domain.ModeDefault)
+	require.NoError(t, repo.Create(d))
+	d.MarkProcessing()
+	require.NoError(t, repo.Update(d))
+	require.NoError(t, repo.Delete(d.ID))
+	require.NoError(t, repo.Update(d)) // the row is gone: nothing changed, no event
+
+	assert.Equal(t, events.Changed(d).TaskID, (<-ch).TaskID)
+	assert.Equal(t, domain.StatusProcessing, (<-ch).Status)
+	assert.Equal(t, events.Event{Kind: events.TaskDeleted, TaskID: d.ID}, <-ch)
+	assert.Len(t, ch, 0)
 }

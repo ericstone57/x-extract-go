@@ -36,7 +36,7 @@ func TestRefreshCaptionHandlerRejectsIneligibleTasks(t *testing.T) {
 				require.NoError(t, repo.Create(download))
 			}
 			config := domain.DefaultConfig()
-			manager := app.NewDownloadManager(repo, nil, nil, &config.Download, zap.NewNop())
+			manager := app.NewDownloadManager(repo, nil, &config.Download, zap.NewNop())
 			handler := NewDownloadHandler(nil, manager, zap.NewNop())
 			router := gin.New()
 			router.POST("/api/v1/downloads/:id/refresh-caption", handler.RefreshCaption)

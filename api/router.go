@@ -14,6 +14,7 @@ import (
 	"github.com/yourusername/x-extract-go/api/middleware"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 	dashboard "github.com/yourusername/x-extract-go/web-dashboard"
@@ -34,17 +35,6 @@ var staticContentTypes = map[string]string{
 	".txt":   "text/plain; charset=utf-8",
 }
 
-// SetupRouterWithMultiLogger sets up the HTTP router with multi-logger support
-func SetupRouterWithMultiLogger(
-	queueMgr *app.QueueManager,
-	downloadMgr *app.DownloadManager,
-	logAdapter *logger.LoggerAdapter,
-	logsDir string,
-) *gin.Engine {
-	defaultConfig := domain.DefaultConfig()
-	return SetupRouterWithConfig(queueMgr, downloadMgr, logAdapter, logsDir, defaultConfig)
-}
-
 // SetupRouterWithConfig sets up the HTTP router with runtime configuration.
 func SetupRouterWithConfig(
 	queueMgr *app.QueueManager,
@@ -52,6 +42,7 @@ func SetupRouterWithConfig(
 	logAdapter *logger.LoggerAdapter,
 	logsDir string,
 	config *domain.Config,
+	bus *events.Bus,
 ) *gin.Engine {
 	// Set Gin mode
 	gin.SetMode(gin.ReleaseMode)
@@ -116,6 +107,9 @@ func SetupRouterWithConfig(
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
+
+		// Task changes as server-sent events, so the dashboard need not poll.
+		v1.GET("/events", handlers.NewEventsHandler(bus).Stream)
 
 		// Log endpoints
 		logs := v1.Group("/logs")

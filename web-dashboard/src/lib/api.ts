@@ -136,6 +136,11 @@ class ApiClient {
     }
   }
 
+  eventsURL(): string {
+    // EventSource cannot send headers, so the remote token goes in the query.
+    return this.withAuthParam(`${API_BASE}/events`);
+  }
+
   downloadLogURL(id: string): string {
     return this.withAuthParam(`${API_BASE}/downloads/${encodeURIComponent(id)}/logs`);
   }

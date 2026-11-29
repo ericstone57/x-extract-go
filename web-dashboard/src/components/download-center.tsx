@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useTaskEvents } from "@/hooks/use-task-events";
 import { useCustom } from "@refinedev/core";
 import {
   RiDownload2Line,
@@ -44,6 +45,8 @@ export function DownloadCenter() {
     [online, setOnline] = useState<boolean | null>(null),
     [busy, setBusy] = useState(false);
   const { openAddDownload, registerRefresh } = useRefresh();
+  const refetchRef = useRef<() => void>(() => {});
+  const streaming = useTaskEvents(() => refetchRef.current());
   const { addToast } = useToast();
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -66,7 +69,8 @@ export function DownloadCenter() {
       },
     },
     queryOptions: {
-      refetchInterval: 15000,
+      // Server events drive refreshes; poll only while the stream is down.
+      refetchInterval: streaming ? false : 15000,
       refetchIntervalInBackground: false,
     },
   });
@@ -83,6 +87,7 @@ export function DownloadCenter() {
     });
   }, [page, section]);
   const refresh = query.refetch;
+  refetchRef.current = () => void refresh();
   useEffect(() => {
     registerRefresh(() => {
       void refresh();

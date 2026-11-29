@@ -77,7 +77,7 @@ func (m *mockDownloadManagerRepo) GetStats() (*domain.DownloadStats, error) {
 
 func TestRetryDownload_Failed(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:     "test-1",
@@ -95,7 +95,7 @@ func TestRetryDownload_Failed(t *testing.T) {
 
 func TestRetryDownload_ClearsStaleOutput(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:           "test-output",
@@ -119,7 +119,7 @@ func TestRetryDownload_ClearsStaleOutput(t *testing.T) {
 
 func TestRetryDownload_PreservesGalleryFilters(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:       "test-filters",
@@ -136,7 +136,7 @@ func TestRetryDownload_PreservesGalleryFilters(t *testing.T) {
 
 func TestRetryDownload_Cancelled(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:     "test-2",
@@ -156,7 +156,7 @@ func TestRetryDownload_Cancelled(t *testing.T) {
 
 func TestRetryDownload_AlreadyQueued(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:     "test-3",
@@ -172,7 +172,7 @@ func TestRetryDownload_AlreadyQueued(t *testing.T) {
 
 func TestRetryDownload_Processing(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:     "test-4",
@@ -188,7 +188,7 @@ func TestRetryDownload_Processing(t *testing.T) {
 
 func TestRetryDownload_Completed(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	download := &domain.Download{
 		ID:     "test-5",
@@ -204,7 +204,7 @@ func TestRetryDownload_Completed(t *testing.T) {
 
 func TestRetryDownload_NotFound(t *testing.T) {
 	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
 	err := dm.RetryDownload(nil, "nonexistent")
 	require.Error(t, err)

@@ -215,7 +215,7 @@ func newTestTelegramBot(t *testing.T, repo *mockRepo) *TelegramBotController {
 		TelegramBotToken:       "test-token",
 		TelegramAllowedChatIDs: []int64{1234},
 	}
-	bot, err := NewTelegramBotController(config, newTestQueueManager(repo), nil, nil, zap.NewNop())
+	bot, err := NewTelegramBotController(config, newTestQueueManager(repo), nil, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 
 	bot.client = &http.Client{

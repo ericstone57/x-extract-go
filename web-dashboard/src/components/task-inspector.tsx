@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useTaskEvents } from "@/hooks/use-task-events";
 import { useCustom } from "@refinedev/core";
 import * as Tabs from "@radix-ui/react-tabs";
 import * as Sheet from "@radix-ui/react-dialog";
@@ -47,13 +48,18 @@ export function TaskInspector({
     [name, setName] = useState(""),
     [location, setLocation] = useState("");
   const { addToast } = useToast();
+  const refetchRef = useRef<() => void>(() => {});
+  const streaming = useTaskEvents((changes) => {
+    if (changes.some((e) => e.task_id === selection.id)) refetchRef.current();
+  });
   const task = useCustom<Download>({
     url: `/downloads/${selection.id}`,
     config: { query: { include_log: false } },
     method: "get",
     queryOptions: {
       retry: false,
-      refetchInterval: tab === "overview" ? 10000 : false,
+      // Server events drive refreshes; poll only while the stream is down.
+      refetchInterval: tab === "overview" && !streaming ? 10000 : false,
     },
   }).query;
   const files = useCustom<CatalogPage<FileRecord>>({
@@ -62,6 +68,7 @@ export function TaskInspector({
     config: { query: { task_id: selection.id, limit: 50, cursor } },
     queryOptions: { enabled: tab === "files", retry: false },
   }).query;
+  refetchRef.current = () => void task.refetch();
   const d = task.data?.data;
   let meta: DownloadMetadata | undefined;
   try {

@@ -1,10 +1,12 @@
 package infrastructure
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"go.uber.org/zap"
 )
 
@@ -12,14 +14,17 @@ import (
 type NotificationService struct {
 	config *domain.NotificationConfig
 	logger *zap.Logger
+	send   func(title, message string) error // Send; replaced in tests
 }
 
 // NewNotificationService creates a new notification service
 func NewNotificationService(config *domain.NotificationConfig, logger *zap.Logger) *NotificationService {
-	return &NotificationService{
+	n := &NotificationService{
 		config: config,
 		logger: logger,
 	}
+	n.send = n.Send
+	return n
 }
 
 // Send sends a notification
@@ -89,39 +94,47 @@ func (n *NotificationService) sendNotifySend(title, message string) error {
 	return nil
 }
 
-// NotifyDownloadQueued sends notification when download is queued
-func (n *NotificationService) NotifyDownloadQueued(url string, platform domain.Platform) {
-	title := "Download Queued"
-	message := fmt.Sprintf("Added to queue: %s (%s)", truncateString(url, 30), platform)
-	n.Send(title, message)
+// Watch sends a desktop notification when a task starts, completes or
+// fails, until ctx ends. It follows the event bus, so it sees transitions
+// made by any part of the server.
+func (n *NotificationService) Watch(ctx context.Context, bus *events.Bus) {
+	ch, stop := bus.Subscribe(256)
+	defer stop()
+	last := make(map[string]domain.DownloadStatus)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-ch:
+			if e.Kind == events.TaskDeleted {
+				delete(last, e.TaskID)
+				continue
+			}
+			// Events without a status (Eagle state, metadata) are not transitions.
+			if e.Status == "" || last[e.TaskID] == e.Status {
+				continue
+			}
+			last[e.TaskID] = e.Status
+			if title, verb := statusNotification(e.Status); title != "" {
+				_ = n.send(title, fmt.Sprintf("%s: %s (%s)", verb, truncateString(e.URL, 30), e.Platform))
+			}
+			if e.Status == domain.StatusCompleted || e.Status == domain.StatusFailed || e.Status == domain.StatusCancelled {
+				delete(last, e.TaskID)
+			}
+		}
+	}
 }
 
-// NotifyDownloadStarted sends notification when download starts
-func (n *NotificationService) NotifyDownloadStarted(url string, platform domain.Platform) {
-	title := "Download Started"
-	message := fmt.Sprintf("Processing: %s (%s)", truncateString(url, 30), platform)
-	n.Send(title, message)
-}
-
-// NotifyDownloadCompleted sends notification when download completes
-func (n *NotificationService) NotifyDownloadCompleted(url string, platform domain.Platform) {
-	title := "Download Completed"
-	message := fmt.Sprintf("Success: %s (%s)", truncateString(url, 30), platform)
-	n.Send(title, message)
-}
-
-// NotifyDownloadFailed sends notification when download fails
-func (n *NotificationService) NotifyDownloadFailed(url string, platform domain.Platform, err error) {
-	title := "Download Failed"
-	message := fmt.Sprintf("Failed: %s (%s)", truncateString(url, 30), platform)
-	n.Send(title, message)
-}
-
-// NotifyQueueEmpty sends notification when queue is empty
-func (n *NotificationService) NotifyQueueEmpty() {
-	title := "Queue Empty"
-	message := "All downloads completed"
-	n.Send(title, message)
+func statusNotification(status domain.DownloadStatus) (title, verb string) {
+	switch status {
+	case domain.StatusProcessing:
+		return "Download Started", "Processing"
+	case domain.StatusCompleted:
+		return "Download Completed", "Success"
+	case domain.StatusFailed:
+		return "Download Failed", "Failed"
+	}
+	return "", ""
 }
 
 // truncateString truncates a string to the specified length

@@ -281,6 +281,29 @@ Retry a failed download.
 }
 ```
 
+### Events
+
+#### GET /api/v1/events
+
+A [server-sent events](https://developer.mozilla.org/docs/Web/API/Server-sent_events) stream of task changes. It opens with a `ready` event, then sends one `task` event per committed change. A comment line is sent every 25 seconds to keep idle connections open. With `remote.auth_token` set, pass the token as `?token=` because `EventSource` cannot send headers.
+
+```
+event: ready
+data: {}
+
+event: task
+data: {"kind":"task.changed","task_id":"0b6f…","status":"completed","platform":"x","url":"https://x.com/user/status/123"}
+
+event: task
+data: {"kind":"task.deleted","task_id":"0b6f…"}
+```
+
+`status`, `platform` and `url` are present when the change came with the whole task; changes that only touch Eagle state or caption metadata carry just `task_id`. Treat each event as a hint to re-read what you display: a client that falls behind may miss events.
+
+```bash
+curl -N http://localhost:9091/api/v1/events
+```
+
 ### Logs
 
 #### GET /api/v1/logs/categories
@@ -375,7 +398,7 @@ Currently, there is no rate limiting. This may be added in future versions.
 
 ## Webhooks
 
-Webhook support is planned for future versions to notify external systems of download events.
+There are no outgoing webhooks. Follow `GET /api/v1/events` to react to task changes.
 
 ## Examples
 
