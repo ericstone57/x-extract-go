@@ -1,8 +1,12 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
@@ -24,4 +28,51 @@ func TestValidateConfigRequiresTokenBeyondLoopback(t *testing.T) {
 			require.NoError(t, err, host)
 		}
 	}
+}
+
+func TestTemplateLoadsAsTheDefaults(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // the defaults put data under $HOME
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, createDefaultConfigFile(path))
+	got, err := loadConfigFile(path)
+	require.NoError(t, err)
+
+	want := domain.DefaultConfig()
+	want.Queue.DatabasePath = domain.DefaultQueueDBPath()
+	// The commented template documents every default; a change to one side
+	// without the other shows up here.
+	assert.Equal(t, want, got)
+}
+
+func TestEnvironmentOverridesConfigKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("server:\n  port: 9091\n"), 0644))
+	t.Setenv("XEXTRACT_SERVER_PORT", "8088")
+	t.Setenv("XEXTRACT_SERVER_HOST", "0.0.0.0")
+	t.Setenv("XEXTRACT_REMOTE_AUTH_TOKEN", "secret") // a key the file never mentions
+	t.Setenv("XEXTRACT_QUEUE_CHECK_INTERVAL", "3s")
+
+	got, err := loadConfigFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, 8088, got.Server.Port)
+	assert.Equal(t, "secret", got.Remote.AuthToken)
+	assert.Equal(t, 3*time.Second, got.Queue.CheckInterval)
+	assert.True(t, got.Download.AutoInstall, "defaults survive")
+}
+
+func TestBaseDirOverrideFileMergesOverSystemConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := filepath.Join(home, "data")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("download:\n  base_dir: "+base+"\n  max_retries: 5\neagle:\n  batch_size: 9\n"), 0644))
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "config"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(base, "config", "config.yaml"), []byte("eagle:\n  batch_size: 4\n"), 0644))
+
+	got, err := loadConfigFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, 4, got.Eagle.BatchSize)
+	assert.Equal(t, 5, got.Download.MaxRetries, "keys the override omits keep the system value")
+	assert.Equal(t, base, got.Download.BaseDir)
 }

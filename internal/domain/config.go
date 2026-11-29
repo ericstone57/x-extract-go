@@ -56,7 +56,6 @@ type DownloadConfig struct {
 	// This field is kept for backward compatibility with existing config files.
 	ConcurrentLimit       int    `mapstructure:"concurrent_limit"`
 	AutoStartWorkers      bool   `mapstructure:"auto_start_workers"`
-	SkipOldMigration      bool   `mapstructure:"skip_old_structure_migration"`
 	SkipCompletedDirDedup bool   `mapstructure:"skip_completed_dir_dedup"`
 	BinDir                string `mapstructure:"bin_dir"`                 // Directory for managed binaries (default: ~/.config/x-extract-go/bin/)
 	AutoInstall           bool   `mapstructure:"auto_install"`            // Auto-download tools if not found (default: true)
@@ -250,14 +249,15 @@ func DefaultConfig() *Config {
 			Port: 9091,
 		},
 		Remote: RemoteConfig{
-			Enabled:             false,
-			AuthToken:           "",
-			PublicBaseURL:       "",
-			AllowedOrigins:      []string{},
-			MaxPreviewSize:      200 * 1024 * 1024,
-			SendProvider:        "none",
-			TelegramPollTimeout: 25 * time.Second,
-			SendMaxFileSize:     50 * 1024 * 1024,
+			Enabled:                false,
+			AuthToken:              "",
+			PublicBaseURL:          "",
+			AllowedOrigins:         []string{},
+			MaxPreviewSize:         200 * 1024 * 1024,
+			SendProvider:           "none",
+			TelegramAllowedChatIDs: []int64{},
+			TelegramPollTimeout:    25 * time.Second,
+			SendMaxFileSize:        50 * 1024 * 1024,
 		},
 		Download: DownloadConfig{
 			BaseDir:               baseDir,

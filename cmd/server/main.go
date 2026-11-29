@@ -132,11 +132,6 @@ func runServer() {
 		log.Fatal("Failed to create directories", zap.Error(err))
 	}
 
-	// Migrate old directory structure if needed
-	if err := app.MigrateOldStructure(config); err != nil {
-		log.Warn("Failed to migrate old structure", zap.Error(err))
-	}
-
 	// Initialize repository
 	repo, err := infrastructure.NewSQLiteDownloadRepository(config.Queue.DatabasePath)
 	if err != nil {

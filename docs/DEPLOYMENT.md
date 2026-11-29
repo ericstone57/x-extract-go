@@ -139,6 +139,19 @@ Press `Ctrl-C` to stop the foreground process, then put launchd back in charge:
 make install-service
 ```
 
+## Environment Overrides
+
+Every config key can be set from the environment, which suits containers and keeps secrets out of files. The variable is `XEXTRACT_` plus the key path in capitals with dots as underscores, and it overrides both config files:
+
+```bash
+XEXTRACT_SERVER_HOST=0.0.0.0 \
+XEXTRACT_SERVER_PORT=8080 \
+XEXTRACT_REMOTE_AUTH_TOKEN="$(cat ~/.x-extract-token)" \
+  ~/.local/bin/x-extract-server -server-mode -no-exit
+```
+
+Order, lowest to highest: built-in defaults, `~/.config/x-extract-go/config.yaml`, `$base_dir/config/config.yaml`, then `XEXTRACT_*` variables.
+
 ## Gallery-dl Runtime Tuning
 
 Account and timeline downloads use `gallery-dl`. The default local config now
