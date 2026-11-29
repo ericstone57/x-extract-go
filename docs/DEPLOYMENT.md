@@ -139,6 +139,10 @@ Press `Ctrl-C` to stop the foreground process, then put launchd back in charge:
 make install-service
 ```
 
+## Adding Links From Anywhere
+
+To add links while away from home without exposing the Mac, deploy the hosted queue and enable the relay: see [RELAY.md](RELAY.md).
+
 ## Environment Overrides
 
 Every config key can be set from the environment, which suits containers and keeps secrets out of files. The variable is `XEXTRACT_` plus the key path in capitals with dots as underscores, and it overrides both config files:

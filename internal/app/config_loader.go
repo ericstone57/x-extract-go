@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -161,6 +162,18 @@ remote:
   telegram_allowed_chat_ids: []
   telegram_poll_timeout: 25s
   send_max_file_size: 52428800
+
+# Relay to a hosted queue (docs/RELAY.md). When enabled, the server claims
+# links added to the hosted queue, downloads them here, and reports results.
+# It only makes outbound requests.
+relay:
+  enabled: false
+  url: ""            # e.g. https://x-extract-queue.<you>.workers.dev
+  worker_token: ""   # or set XEXTRACT_RELAY_WORKER_TOKEN
+  worker_name: ""    # empty: this machine's host name
+  poll_interval: 30s # how often to ask for work when idle
+  lease: 5m          # how long a claim lasts without renewal
+  max_in_flight: 4   # tasks claimed but not yet finished
 
 # Download settings
 download:
@@ -430,6 +443,18 @@ func validateConfig(config *domain.Config) error {
 	}
 	if !isLoopbackHost(config.Server.Host) && strings.TrimSpace(config.Remote.AuthToken) == "" {
 		return fmt.Errorf("remote.auth_token is required when server.host (%q) is reachable beyond this machine", config.Server.Host)
+	}
+
+	if config.Relay.Enabled {
+		if u, err := url.Parse(config.Relay.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("relay.url must be an http(s) URL when relay.enabled is true")
+		}
+		if strings.TrimSpace(config.Relay.WorkerToken) == "" {
+			return fmt.Errorf("relay.worker_token is required when relay.enabled is true")
+		}
+		if config.Relay.Lease < 30*time.Second || config.Relay.PollInterval <= 0 || config.Relay.MaxInFlight < 1 {
+			return fmt.Errorf("relay needs lease >= 30s, poll_interval > 0 and max_in_flight >= 1")
+		}
 	}
 
 	if config.Remote.SendProvider == "" {

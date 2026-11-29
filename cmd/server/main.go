@@ -189,6 +189,14 @@ func runServer() {
 		}
 	}
 
+	if config.Relay.Enabled {
+		worker := config.Relay.WorkerName
+		if worker == "" {
+			worker, _ = os.Hostname()
+		}
+		go app.NewRelay(&config.Relay, worker, queueMgr, downloadMgr, repo, bus, log).Run(ctx)
+	}
+
 	if config.Remote.TelegramBotEnabled {
 		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, bus, log)
 		if err != nil {

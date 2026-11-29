@@ -185,14 +185,14 @@ x-extract-go/
 4. **Multi-logger**: Topic-based logs always enabled in `$base_dir/logs/{topic}-YYYYMMDD.log`
 5. **Embedded dashboard**: Next.js static export embedded via `go:embed`
 6. **Daemon mode**: Server forks to background with `-server-mode` flag; CLI auto-starts server
-6a. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login) and `eagle-rename` (Eagle library maintenance) run locally
-7. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
-8. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
-9. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
-10. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
-11. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
-12. **Delivery plugins**: each destination is a `sink.Sink`. `DownloadManager` hands every completed task to its sinks in order, in the background; a failing sink is logged and never fails the download. Eagle auto-import is the `EagleImporter` sink, added only when `eagle.auto_import` is on
-13. **Events, not polling**: the SQLite repository publishes an `events.Event` after every committed task write. The dashboard follows `GET /api/v1/events` (polling only while that stream is down), the Telegram panel re-renders on events, and desktop notifications subscribe to status transitions
+7. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login) and `eagle-rename` (Eagle library maintenance) run locally
+8. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
+9. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
+10. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
+11. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
+12. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
+13. **Delivery plugins**: each destination is a `sink.Sink`. `DownloadManager` hands every completed task to its sinks in order, in the background; a failing sink is logged and never fails the download. Eagle auto-import is the `EagleImporter` sink, added only when `eagle.auto_import` is on
+14. **Events, not polling**: the SQLite repository publishes an `events.Event` after every committed task write. The dashboard follows `GET /api/v1/events` (polling only while that stream is down), the Telegram panel re-renders on events, and desktop notifications subscribe to status transitions
 
 ---
 
@@ -212,3 +212,7 @@ Nothing else (queue, dashboard, bot, Eagle import) needs to change.
 
 1. Implement `sink.Sink` (`Name()` and `Deliver(ctx, task)`). The task is completed and its files are in `completed/` (`task.FilePath`, plus the `files` list in `task.Metadata`).
 2. Add it with `downloadMgr.AddSink(...)` in `cmd/server/main.go`, after the sinks it should follow.
+
+## Hosted Queue (Relay)
+
+`internal/app/relay.go` connects the server to a hosted queue (`docs/RELAY.md`, control plane in `deployments/cloudflare/`). With `relay.enabled`, it claims hosted tasks under a lease, submits each through `QueueManager.Submit`, renews the lease while the local task runs, and reports the result. The mapping from hosted to local task is in memory only: after a restart, leases expire, tasks are claimed again and `Submit`'s dedup returns the same local task. Keep the protocol document and both implementations in step.

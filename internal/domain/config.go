@@ -18,6 +18,7 @@ type Config struct {
 	GalleryDL    GalleryDLConfig    `mapstructure:"gallerydl"`
 	Eagle        EagleConfig        `mapstructure:"eagle"`
 	Remote       RemoteConfig       `mapstructure:"remote"`
+	Relay        RelayConfig        `mapstructure:"relay"`
 	Notification NotificationConfig `mapstructure:"notification"`
 	Logging      LoggingConfig      `mapstructure:"logging"`
 }
@@ -26,6 +27,18 @@ type Config struct {
 type ServerConfig struct {
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
+}
+
+// RelayConfig connects the server to a hosted queue (docs/RELAY.md): it
+// claims tasks there, downloads them locally and reports the results.
+type RelayConfig struct {
+	Enabled      bool          `mapstructure:"enabled"`
+	URL          string        `mapstructure:"url"`
+	WorkerToken  string        `mapstructure:"worker_token"`
+	WorkerName   string        `mapstructure:"worker_name"` // empty: the host name
+	PollInterval time.Duration `mapstructure:"poll_interval"`
+	Lease        time.Duration `mapstructure:"lease"`
+	MaxInFlight  int           `mapstructure:"max_in_flight"`
 }
 
 // RemoteConfig contains settings for safely controlling a home server remotely.
@@ -258,6 +271,11 @@ func DefaultConfig() *Config {
 			TelegramAllowedChatIDs: []int64{},
 			TelegramPollTimeout:    25 * time.Second,
 			SendMaxFileSize:        50 * 1024 * 1024,
+		},
+		Relay: RelayConfig{
+			PollInterval: 30 * time.Second,
+			Lease:        5 * time.Minute,
+			MaxInFlight:  4,
 		},
 		Download: DownloadConfig{
 			BaseDir:               baseDir,
