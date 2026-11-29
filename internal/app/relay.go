@@ -73,7 +73,8 @@ type relayResult struct {
 	Files   []string `json:"files"`
 }
 
-// errLeaseLost is a 409 from the hosted queue: the task is no longer ours.
+// errLeaseLost is a 409 or 404 from the hosted queue: the task is no
+// longer ours (or no longer exists).
 type errLeaseLost struct{ status string }
 
 func (e errLeaseLost) Error() string {
@@ -129,10 +130,16 @@ func (r *Relay) claim(ctx context.Context) {
 		}
 		t := reply.Task
 		local, err := r.queue.Submit(SubmitRequest{URL: t.URL, Platform: domain.Platform(t.Platform), Mode: domain.DownloadMode(t.Mode), Filters: t.Filters})
-		if err != nil {
+		if errors.Is(err, ErrInvalidLink) {
 			r.log.Warn("Relay task rejected", slog.String("remote_id", t.ID), slog.String("url", t.URL), slog.Any("error", err))
 			r.complete(ctx, t.ID, map[string]interface{}{"status": "failed", "error": err.Error()})
 			continue
+		}
+		if err != nil {
+			// Not the link's fault (say, the database is busy): leave it; the
+			// lease runs out and the task is claimed again later.
+			r.log.Warn("Relay could not queue task, will retry", slog.String("remote_id", t.ID), slog.Any("error", err))
+			return
 		}
 		r.log.Info("Relay task claimed", slog.String("remote_id", t.ID), slog.String("local_id", local.ID), slog.String("url", t.URL))
 		r.mu.Lock()
@@ -146,10 +153,13 @@ func (r *Relay) claim(ctx context.Context) {
 func (r *Relay) finishDone(ctx context.Context) {
 	for remoteID, localID := range r.snapshot() {
 		local, err := r.repo.FindByID(localID)
-		if err != nil || local == nil {
+		if errors.Is(err, domain.ErrNotFound) {
 			r.forget(remoteID)
 			r.complete(ctx, remoteID, map[string]interface{}{"status": "failed", "error": "the task was deleted on " + r.worker})
 			continue
+		}
+		if err != nil || local == nil {
+			continue // try again on the next tick
 		}
 		if !isFinal(local.Status) {
 			continue
@@ -266,10 +276,10 @@ func (r *Relay) post(ctx context.Context, path string, body, out interface{}) (i
 	}
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusConflict {
-		var conflict struct {
+	if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusNotFound {
+		conflict := struct {
 			Status string `json:"status"`
-		}
+		}{Status: "missing"} // a 404 means the hosted task is gone
 		_ = json.Unmarshal(payload, &conflict)
 		return resp.StatusCode, errLeaseLost{status: conflict.Status}
 	}

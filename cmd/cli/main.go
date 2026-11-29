@@ -201,17 +201,15 @@ var logsCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	Run: run(func(cmd *cobra.Command, args []string) error {
 		path := "/api/v1/downloads/" + url.PathEscape(args[0]) + "/logs"
-		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-			var result interface{}
-			if err := api.call(http.MethodGet, path, nil, &result); err != nil {
-				return err
-			}
-			return printJSON(result)
-		}
 		data, err := api.raw(http.MethodGet, path, nil, "")
-		if err == nil {
-			_, err = os.Stdout.Write(data)
+		if err != nil {
+			return err
 		}
+		// The server sends the log as plain text.
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			return printJSON(map[string]string{"id": args[0], "log": string(data)})
+		}
+		_, err = os.Stdout.Write(data)
 		return err
 	}),
 }

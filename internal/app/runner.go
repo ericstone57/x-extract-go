@@ -18,6 +18,13 @@ func (qm *QueueManager) runPlatform(ctx context.Context, platform domain.Platfor
 	defer qm.workerWg.Done()
 	lock := qm.downloadMgr.platformLock(platform)
 	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-qm.stopChan:
+			return
+		default:
+		}
 		lock.Lock()
 		task, err := qm.repo.Claim(platform, uuid.NewString())
 		if err != nil {

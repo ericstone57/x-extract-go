@@ -55,6 +55,15 @@ func (m *mockDownloadManagerRepo) SaveClaimed(*domain.Download) error {
 	return nil
 }
 
+func (m *mockDownloadManagerRepo) Cancel(id string) (bool, error) {
+	d, ok := m.downloads[id]
+	if !ok || d.IsTerminal() {
+		return false, nil
+	}
+	d.Status = domain.StatusCancelled
+	return true, nil
+}
+
 func (m *mockDownloadManagerRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
 	return nil, nil
 }

@@ -3,12 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
-/** A task change pushed by the server (GET /api/v1/events). */
+/**
+ * A task change pushed by the server (GET /api/v1/events). After the stream
+ * (re)connects, listeners get one event with task_id "*": changes made while
+ * it was down were missed, so everything should be re-read.
+ */
 export interface TaskEvent {
   kind: "task.changed" | "task.deleted";
   task_id: string;
   status?: string;
 }
+
+export const RESYNC: TaskEvent = { kind: "task.changed", task_id: "*" };
 
 type Listener = { onEvent: (e: TaskEvent) => void; onLive: (live: boolean) => void };
 
@@ -25,7 +31,10 @@ function setLive(value: boolean) {
 function open() {
   if (source || typeof EventSource === "undefined") return;
   source = new EventSource(api.eventsURL());
-  source.addEventListener("ready", () => setLive(true));
+  source.addEventListener("ready", () => {
+    setLive(true);
+    listeners.forEach((l) => l.onEvent(RESYNC));
+  });
   source.addEventListener("task", (message) => {
     try {
       const event = JSON.parse((message as MessageEvent).data) as TaskEvent;

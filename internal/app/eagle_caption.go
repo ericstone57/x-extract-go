@@ -44,6 +44,9 @@ func (i *EagleImporter) captionItem(ctx context.Context, id string) (eagleCaptio
 	return captionItemFrom(item), nil
 }
 
+// errNoEagleMatch means Eagle has no item with the task's source link.
+var errNoEagleMatch = errors.New("no existing Eagle items match this task's source link; nothing was imported")
+
 // Resolve existing imports by exact source URL, never by title or message ID alone.
 // Pagination must complete before any annotation is changed.
 func (i *EagleImporter) findCaptionItems(ctx context.Context, download *domain.Download) ([]eagleCaptionItem, error) {
@@ -82,7 +85,7 @@ func (i *EagleImporter) findCaptionItems(ctx context.Context, download *domain.D
 		}
 	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("no existing Eagle items match this task's source link; nothing was imported")
+		return nil, errNoEagleMatch
 	}
 	return found, nil
 }

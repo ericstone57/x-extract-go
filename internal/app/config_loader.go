@@ -452,8 +452,10 @@ func validateConfig(config *domain.Config) error {
 		if strings.TrimSpace(config.Relay.WorkerToken) == "" {
 			return fmt.Errorf("relay.worker_token is required when relay.enabled is true")
 		}
-		if config.Relay.Lease < 30*time.Second || config.Relay.PollInterval <= 0 || config.Relay.MaxInFlight < 1 {
-			return fmt.Errorf("relay needs lease >= 30s, poll_interval > 0 and max_in_flight >= 1")
+		// The hosted queue clamps leases to 30s–1h; outside that, renewals
+		// every lease/3 would not keep the claim alive.
+		if config.Relay.Lease < 30*time.Second || config.Relay.Lease > time.Hour || config.Relay.PollInterval <= 0 || config.Relay.MaxInFlight < 1 {
+			return fmt.Errorf("relay needs lease between 30s and 1h, poll_interval > 0 and max_in_flight >= 1")
 		}
 	}
 

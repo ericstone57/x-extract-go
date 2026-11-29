@@ -34,13 +34,15 @@ type QueueManager struct {
 	multiLogger           *logger.MultiLogger
 	completedDir          string // Path to completed downloads directory for file-based dedup
 	skipCompletedDirDedup bool
-	mu                    sync.RWMutex
-	running               bool
-	stopChan              chan struct{}
-	exitChan              chan struct{} // Signals when auto-exit is triggered
-	workerWg              sync.WaitGroup
-	events                *events.Bus
-	addMu                 sync.Mutex // Serializes Submit calls for atomic duplicate check+create
+	// ImportedSubdir is eagle.imported_subdir, where imported files move.
+	ImportedSubdir string
+	mu             sync.RWMutex
+	running        bool
+	stopChan       chan struct{}
+	exitChan       chan struct{} // Signals when auto-exit is triggered
+	workerWg       sync.WaitGroup
+	events         *events.Bus
+	addMu          sync.Mutex // Serializes Submit calls for atomic duplicate check+create
 }
 
 // SetSkipCompletedDirDedup disables fallback file scanning for large completed directories.
@@ -222,9 +224,17 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 		return nil, fmt.Errorf("failed to check for completed download: %w", err)
 	}
 	if completed != nil {
-		// Check if file exists on disk
+		// Still have it: in Eagle, or the file is on disk (in completed/ or
+		// moved to the imported subfolder after an Eagle import).
+		if completed.Eagle != nil && len(completed.Eagle.Items) > 0 {
+			qm.logQueue("download_already_in_eagle", slog.String("existing_id", completed.ID), slog.String("url", url))
+			return completed, nil
+		}
 		if completed.FilePath != "" {
 			exists, timedOut := fileExistsWithin(completed.FilePath, fileExistCheckTimeout)
+			if !exists && !timedOut {
+				exists, timedOut = fileExistsWithin(qm.importedCopy(completed.FilePath), fileExistCheckTimeout)
+			}
 			if timedOut && qm.multiLogger != nil {
 				qm.multiLogger.LogQueueEvent("download_file_exists_check_timeout",
 					slog.String("download_id", completed.ID),
@@ -295,6 +305,15 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 	}
 
 	return download, nil
+}
+
+// importedCopy is where an Eagle import moves a completed file.
+func (qm *QueueManager) importedCopy(path string) string {
+	subdir := qm.ImportedSubdir
+	if subdir == "" {
+		subdir = domain.DefaultImportedSubdir
+	}
+	return filepath.Join(filepath.Dir(path), subdir, filepath.Base(path))
 }
 
 // GetDownload retrieves a download by ID

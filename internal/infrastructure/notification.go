@@ -111,10 +111,18 @@ func (n *NotificationService) Watch(ctx context.Context, bus *events.Bus) {
 				continue
 			}
 			// Events without a status (Eagle state, metadata) are not transitions.
-			if e.Status == "" || last[e.TaskID] == e.Status {
+			previous := last[e.TaskID]
+			if e.Status == "" || previous == e.Status {
 				continue
 			}
 			last[e.TaskID] = e.Status
+			// Only a download seen starting can complete or fail; this skips
+			// records created already completed (a link found on disk).
+			final := e.Status == domain.StatusCompleted || e.Status == domain.StatusFailed
+			if final && previous != domain.StatusProcessing {
+				delete(last, e.TaskID)
+				continue
+			}
 			if title, verb := statusNotification(e.Status); title != "" {
 				_ = n.send(title, fmt.Sprintf("%s: %s (%s)", verb, truncateString(e.URL, 30), e.Platform))
 			}

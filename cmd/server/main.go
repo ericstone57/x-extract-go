@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -111,7 +112,8 @@ func runServer() {
 	log := multiLog.App()
 
 	// --no-exit overrides the config value; useful when managed by launchd/systemd.
-	if *noExit {
+	// The relay must keep polling the hosted queue while the local one is idle.
+	if *noExit || config.Relay.Enabled {
 		config.Queue.AutoExitOnEmpty = false
 	}
 
@@ -178,6 +180,7 @@ func runServer() {
 	// Initialize queue manager
 	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir(), bus)
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
+	queueMgr.ImportedSubdir = config.Eagle.ImportedSubdir
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
 	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir
 	fileManifest.SetEagleAPI(config.Eagle.APIEndpoint, config.Eagle.APIToken)
@@ -217,6 +220,8 @@ func runServer() {
 	server := &http.Server{
 		Addr:    addr,
 		Handler: router,
+		// Requests share ctx, so shutdown also ends long-lived event streams.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
 	// Start server in goroutine
@@ -244,7 +249,10 @@ func runServer() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 
-	// Stop queue manager
+	// Stop running downloads (their tasks stay processing and are requeued
+	// at the next start), the relay, the bot and open event streams, then
+	// wait for the queue loops to return.
+	cancel()
 	if err := queueMgr.Stop(); err != nil {
 		log.Error("Error stopping queue manager", slog.Any("error", err))
 	}

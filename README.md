@@ -246,7 +246,9 @@ server. Use `--server` and `--token` to drive a server on another machine.
 `x-extract-cli eagle-import` imports tasks the same way automatic import does
 and records their Eagle item IDs. It only picks tasks with no Eagle record whose
 files are all still in `completed/`; files already moved to `completed/imported/`
-are never sent again. Each task's import appends to `$base_dir/logs/import-YYYYMMDD.log`.
+are never sent again. Before importing a task it looks in Eagle for items with
+the task's source link (an older importer may have added them without a record);
+if there are any it records them on the task instead of importing again. Each task's import appends to `$base_dir/logs/import-YYYYMMDD.log`.
 Set `eagle.auto_import: true` to import each newly completed download
 automatically. The server checks Eagle's local API (Web API v2, `/api/v2`,
 Eagle 4.0 build 21 or later) first and skips import when Eagle is not

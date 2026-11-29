@@ -50,7 +50,7 @@ export function TaskInspector({
   const { addToast } = useToast();
   const refetchRef = useRef<() => void>(() => {});
   const streaming = useTaskEvents((changes) => {
-    if (changes.some((e) => e.task_id === selection.id)) refetchRef.current();
+    if (changes.some((e) => e.task_id === selection.id || e.task_id === "*")) refetchRef.current();
   });
   const task = useCustom<Download>({
     url: `/downloads/${selection.id}`,

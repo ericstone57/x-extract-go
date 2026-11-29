@@ -217,11 +217,13 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 		return fmt.Errorf("download already in terminal state: %s", download.Status)
 	}
 
-	download.Status = domain.StatusCancelled
-	download.UpdatedAt = time.Now()
-
-	if err := dm.repo.Update(download); err != nil {
+	// Conditional, so a task that completed a moment ago stays completed.
+	changed, err := dm.repo.Cancel(id)
+	if err != nil {
 		return fmt.Errorf("failed to update download: %w", err)
+	}
+	if !changed {
+		return fmt.Errorf("download already finished")
 	}
 
 	// Kill the subprocess if it is actively running.

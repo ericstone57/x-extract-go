@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -300,13 +301,21 @@ func (i *EagleImporter) addItems(ctx context.Context, items []*domain.EagleItem)
 		entries[index] = eagle.NewItemFromPath(item, i.config.FolderID)
 	}
 
+	// Eagle imports a batch in parallel; give big batches time (2s per item,
+	// at least 30s), as the old CLI importer did.
+	api := i.api
+	if timeout := time.Duration(len(entries)) * 2 * time.Second; timeout > 30*time.Second {
+		api = eagle.NewClient(i.config.APIEndpoint, i.config.APIToken, &http.Client{Timeout: timeout})
+	}
 	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		ids, err := i.api.AddItems(ctx, entries)
+		ids, err := api.AddItems(ctx, entries)
 		if err == nil {
 			return ids, nil
 		}
-		if !eagle.IsRetryable(err) {
+		// A timeout may come after Eagle accepted the batch; sending it again
+		// could add every file twice. Only failures before acceptance retry.
+		if isTimeout(err) || !eagle.IsRetryable(err) {
 			return nil, err
 		}
 		lastErr = fmt.Errorf("attempt %d: %w", attempt, err)
@@ -317,6 +326,12 @@ func (i *EagleImporter) addItems(ctx context.Context, items []*domain.EagleItem)
 		}
 	}
 	return nil, fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) ||
+		strings.Contains(err.Error(), "Client.Timeout") || strings.Contains(err.Error(), "deadline exceeded")
 }
 
 func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePath string, importLog *infrastructure.ImportLogger) bool {

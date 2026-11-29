@@ -136,6 +136,9 @@ func (r *SQLiteDownloadRepository) Delete(id string) error {
 func (r *SQLiteDownloadRepository) FindByID(id string) (*domain.Download, error) {
 	var download domain.Download
 	err := r.db.First(&download, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("%w: %s", domain.ErrNotFound, id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +213,25 @@ func (r *SQLiteDownloadRepository) Claim(platform domain.Platform, claimID strin
 	}
 	r.Events.Publish(events.Changed(claimed))
 	return claimed, nil
+}
+
+// Cancel marks a task cancelled unless it already finished or was cancelled.
+func (r *SQLiteDownloadRepository) Cancel(id string) (bool, error) {
+	changed := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&domain.Download{}).
+			Where("id = ? AND status NOT IN ?", id, []domain.DownloadStatus{domain.StatusCompleted, domain.StatusCancelled}).
+			Updates(map[string]interface{}{"status": domain.StatusCancelled, "updated_at": time.Now()})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		changed = true
+		return r.syncCatalogID(tx, id)
+	})
+	if err == nil && changed {
+		r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: id, Status: domain.StatusCancelled})
+	}
+	return changed, err
 }
 
 // SaveClaimed writes a claimed task only while its claim still holds.

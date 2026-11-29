@@ -6,6 +6,9 @@ import "errors"
 // claim: it was cancelled, retried, deleted or reset since it was claimed.
 var ErrNotClaimed = errors.New("task is no longer claimed by this run")
 
+// ErrNotFound means no task has the requested ID.
+var ErrNotFound = errors.New("download not found")
+
 // DownloadRepository defines the interface for download persistence
 type DownloadRepository interface {
 	// Create creates a new download
@@ -36,6 +39,10 @@ type DownloadRepository interface {
 	// it is still processing under its ClaimID; otherwise it returns
 	// ErrNotClaimed and changes nothing.
 	SaveClaimed(download *Download) error
+
+	// Cancel marks a task cancelled unless it is completed or cancelled
+	// already, in one conditional write, and reports whether it changed.
+	Cancel(id string) (bool, error)
 
 	// FindAll finds all downloads with optional filters
 	FindAll(filters map[string]interface{}) ([]*Download, error)

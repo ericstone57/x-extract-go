@@ -41,3 +41,21 @@ func TestWatchNotifiesOncePerTransition(t *testing.T) {
 	<-done
 	assert.Len(t, sent, 0)
 }
+
+func TestWatchSkipsRecordsCreatedAlreadyCompleted(t *testing.T) {
+	bus := events.NewBus()
+	n := NewNotificationService(&domain.NotificationConfig{}, logger.Nop())
+	sent := make(chan string, 10)
+	n.send = func(title, _ string) error { sent <- title; return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go n.Watch(ctx, bus)
+
+	probe := events.Event{Kind: events.TaskChanged, TaskID: "probe", Status: domain.StatusProcessing}
+	require.Eventually(t, func() bool { bus.Publish(probe); return len(sent) > 0 }, 2*time.Second, 10*time.Millisecond)
+	<-sent
+	bus.Publish(events.Event{Kind: events.TaskChanged, TaskID: "found-on-disk", Status: domain.StatusCompleted})
+	bus.Publish(events.Event{Kind: events.TaskChanged, TaskID: "probe", Status: domain.StatusFailed})
+	assert.Equal(t, "Download Failed", <-sent)
+	assert.Len(t, sent, 0)
+}

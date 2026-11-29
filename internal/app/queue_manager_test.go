@@ -72,6 +72,7 @@ func (m *mockRepo) FindByStatus(status domain.DownloadStatus) ([]*domain.Downloa
 }
 func (m *mockRepo) Claim(domain.Platform, string) (*domain.Download, error) { return nil, nil }
 func (m *mockRepo) SaveClaimed(*domain.Download) error                      { return nil }
+func (m *mockRepo) Cancel(string) (bool, error)                             { return false, nil }
 func (m *mockRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
 	return m.downloads, nil
 }
@@ -298,4 +299,27 @@ func TestAddDownload_FileScanDedup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, dl.ID, dl2.ID, "should return same completed download from DB")
 	assert.Len(t, repo.downloads, 1, "should not create another record")
+}
+
+func TestSubmitReturnsCompletedTaskWhoseFilesMovedToEagle(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "user_1.mp4")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "imported"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "imported", "user_1.mp4"), []byte("v"), 0644))
+
+	repo := newMockRepo()
+	qm := newTestQueueManager(repo)
+	moved := domain.NewDownload("https://x.com/user/status/1", domain.PlatformX, domain.ModeDefault)
+	moved.MarkCompleted(path) // the file now lives in imported/
+	inEagle := domain.NewDownload("https://x.com/user/status/2", domain.PlatformX, domain.ModeDefault)
+	inEagle.MarkCompleted(filepath.Join(dir, "gone.mp4"))
+	inEagle.Eagle = &domain.EagleTaskState{Items: []domain.EagleTaskItem{{ItemID: "e1"}}}
+	require.NoError(t, repo.Create(moved))
+	require.NoError(t, repo.Create(inEagle))
+
+	for _, want := range []*domain.Download{moved, inEagle} {
+		got, err := qm.Submit(SubmitRequest{URL: want.URL})
+		require.NoError(t, err)
+		assert.Equal(t, want.ID, got.ID, "no second download of a link already in Eagle")
+	}
 }

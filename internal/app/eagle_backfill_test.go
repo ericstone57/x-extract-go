@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -36,6 +37,15 @@ func TestImportPendingSkipsTasksAlreadyInEagleOrTheImportedFolder(t *testing.T) 
 			adds.Add(1)
 			_, _ = w.Write([]byte(`{"status":"success","data":{"ids":["item-1"]}}`))
 		case "/api/v2/item/get":
+			if keyword := r.URL.Query().Get("url"); keyword != "" {
+				// Only the "legacy" task was imported before (untracked, file left in place).
+				if strings.Contains("https://example.com/legacy.jpg", keyword) {
+					_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"old-1","url":"https://example.com/legacy.jpg"}],"total":1,"offset":0,"limit":100}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":"success","data":{"data":[],"total":0,"offset":0,"limit":100}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"item-1"}],"total":1,"offset":0,"limit":1}}`))
 		default:
 			http.NotFound(w, r)
@@ -57,6 +67,11 @@ func TestImportPendingSkipsTasksAlreadyInEagleOrTheImportedFolder(t *testing.T) 
 	tracked := task(file("tracked.jpg"))
 	require.NoError(t, repo.UpdateEagleState(tracked.ID, &domain.EagleTaskState{ImportStatus: "imported", Items: []domain.EagleTaskItem{{ItemID: "x"}}}))
 	task(filepath.Join(completedDir, "gone.jpg")) // file deleted
+	legacy := task(file("legacy.jpg"))            // imported by the old CLI without a record
+	// A second task for the same file (e.g. the link with ?s=20) must not resend it.
+	twin := domain.NewDownload("https://example.com/fresh.jpg?s=20", domain.PlatformGallery, domain.ModeDefault)
+	twin.MarkCompleted(fresh.FilePath)
+	require.NoError(t, repo.Create(twin))
 	queued := domain.NewDownload("https://example.com/q", domain.PlatformGallery, domain.ModeDefault)
 	require.NoError(t, repo.Create(queued))
 
@@ -64,16 +79,23 @@ func TestImportPendingSkipsTasksAlreadyInEagleOrTheImportedFolder(t *testing.T) 
 
 	dry, err := importer.ImportPending(context.Background(), true)
 	require.NoError(t, err)
-	require.Len(t, dry.Pending, 1)
-	assert.Equal(t, fresh.ID, dry.Pending[0].ID)
+	require.Len(t, dry.Pending, 3) // fresh, legacy, twin
 	assert.Zero(t, adds.Load(), "a dry run sends nothing to Eagle")
 
 	run, err := importer.ImportPending(context.Background(), false)
 	require.NoError(t, err)
 	assert.Equal(t, 1, run.Imported, run.Errors)
-	assert.Equal(t, int32(1), adds.Load())
+	assert.Equal(t, 1, run.Linked, "legacy is found in Eagle and recorded")
+	assert.Equal(t, 1, run.Skipped, "the twin shares a file already sent")
+	assert.Equal(t, int32(1), adds.Load(), "only one file goes to Eagle")
+	saved, _ := repo.FindByID(legacy.ID)
+	require.NotNil(t, saved.Eagle)
+	assert.Equal(t, "old-1", saved.Eagle.Items[0].ItemID)
 
 	again, err := importer.ImportPending(context.Background(), true)
 	require.NoError(t, err)
-	assert.Empty(t, again.Pending, "the imported task now has a record")
+	// Whichever of the two tasks sharing a file ran first was imported; the
+	// other stays listed and is skipped again.
+	require.Len(t, again.Pending, 1)
+	assert.Contains(t, []string{fresh.ID, twin.ID}, again.Pending[0].ID)
 }
