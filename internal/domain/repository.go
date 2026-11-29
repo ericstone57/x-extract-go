@@ -1,5 +1,11 @@
 package domain
 
+import "errors"
+
+// ErrNotClaimed means a task is no longer processing under the caller's
+// claim: it was cancelled, retried, deleted or reset since it was claimed.
+var ErrNotClaimed = errors.New("task is no longer claimed by this run")
+
 // DownloadRepository defines the interface for download persistence
 type DownloadRepository interface {
 	// Create creates a new download
@@ -21,8 +27,15 @@ type DownloadRepository interface {
 	// FindByStatus finds downloads by status
 	FindByStatus(status DownloadStatus) ([]*Download, error)
 
-	// FindPending finds all pending downloads ordered by priority and creation time
-	FindPending() ([]*Download, error)
+	// Claim marks the next queued task of platform (highest priority, then
+	// oldest) as processing under claimID and returns it, or nil when none is
+	// queued. Two callers never claim the same task.
+	Claim(platform Platform, claimID string) (*Download, error)
+
+	// SaveClaimed writes a claimed task's progress or result, but only while
+	// it is still processing under its ClaimID; otherwise it returns
+	// ErrNotClaimed and changes nothing.
+	SaveClaimed(download *Download) error
 
 	// FindAll finds all downloads with optional filters
 	FindAll(filters map[string]interface{}) ([]*Download, error)

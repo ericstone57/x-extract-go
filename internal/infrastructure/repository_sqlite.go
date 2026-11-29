@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -89,17 +90,7 @@ func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 	// Use Update with explicit columns to ensure all fields are saved
 	updated := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(download).Updates(map[string]interface{}{
-			"status":        download.Status,
-			"file_path":     download.FilePath,
-			"metadata":      download.Metadata,
-			"process_log":   download.ProcessLog,
-			"error_message": download.ErrorMessage,
-			"retry_count":   download.RetryCount,
-			"started_at":    download.StartedAt,
-			"completed_at":  download.CompletedAt,
-			"updated_at":    time.Now(),
-		})
+		result := tx.Model(download).Updates(taskColumns(download))
 		if result.Error != nil {
 			return result.Error
 		}
@@ -113,6 +104,22 @@ func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 		r.Events.Publish(events.Changed(download))
 	}
 	return err
+}
+
+// taskColumns are the fields Update and SaveClaimed write. A map, unlike a
+// struct, also writes zero values (an empty error, a nil completion time).
+func taskColumns(d *domain.Download) map[string]interface{} {
+	return map[string]interface{}{
+		"status":        d.Status,
+		"file_path":     d.FilePath,
+		"metadata":      d.Metadata,
+		"process_log":   d.ProcessLog,
+		"error_message": d.ErrorMessage,
+		"retry_count":   d.RetryCount,
+		"started_at":    d.StartedAt,
+		"completed_at":  d.CompletedAt,
+		"updated_at":    time.Now(),
+	}
 }
 
 // Delete deletes a download by ID
@@ -175,13 +182,51 @@ func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
 	return count, err
 }
 
-// FindPending finds all pending downloads ordered by priority and creation time
-func (r *SQLiteDownloadRepository) FindPending() ([]*domain.Download, error) {
-	var downloads []*domain.Download
-	err := r.db.Where("status = ?", domain.StatusQueued).
-		Order("priority DESC, created_at ASC").
-		Find(&downloads).Error
-	return downloads, err
+// Claim marks the next queued task of platform as processing under claimID.
+func (r *SQLiteDownloadRepository) Claim(platform domain.Platform, claimID string) (*domain.Download, error) {
+	var claimed *domain.Download
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var d domain.Download
+		err := tx.Where("status = ? AND platform = ?", domain.StatusQueued, platform).
+			Order("priority DESC, created_at ASC").First(&d).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		now := time.Now()
+		// The status condition makes the claim atomic even against other writers.
+		result := tx.Model(&domain.Download{}).Where("id = ? AND status = ?", d.ID, domain.StatusQueued).
+			Updates(map[string]interface{}{"status": domain.StatusProcessing, "claim_id": claimID, "started_at": now, "updated_at": now})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		d.Status, d.ClaimID, d.StartedAt, d.UpdatedAt = domain.StatusProcessing, claimID, &now, now
+		claimed = &d
+		return r.syncCatalogID(tx, d.ID)
+	})
+	if err != nil || claimed == nil {
+		return nil, err
+	}
+	r.Events.Publish(events.Changed(claimed))
+	return claimed, nil
+}
+
+// SaveClaimed writes a claimed task only while its claim still holds.
+func (r *SQLiteDownloadRepository) SaveClaimed(download *domain.Download) error {
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&domain.Download{}).
+			Where("id = ? AND claim_id = ? AND status = ?", download.ID, download.ClaimID, domain.StatusProcessing).
+			Updates(taskColumns(download))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return domain.ErrNotClaimed
+		}
+		return r.syncCatalogID(tx, download.ID)
+	})
+	return r.published(err, events.Changed(download))
 }
 
 // FindAll finds all downloads with optional filters

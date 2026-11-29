@@ -70,7 +70,8 @@ func (m *mockRepo) FindByStatus(status domain.DownloadStatus) ([]*domain.Downloa
 	}
 	return downloads, nil
 }
-func (m *mockRepo) FindPending() ([]*domain.Download, error) { return nil, nil }
+func (m *mockRepo) Claim(domain.Platform, string) (*domain.Download, error) { return nil, nil }
+func (m *mockRepo) SaveClaimed(*domain.Download) error                    { return nil }
 func (m *mockRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
 	return m.downloads, nil
 }
@@ -122,7 +123,7 @@ func newTestQueueManager(repo domain.DownloadRepository) *QueueManager {
 		AutoExitOnEmpty: false,
 		EmptyWaitTime:   30 * time.Second,
 	}
-	return NewQueueManager(repo, nil, testSources(), config, nil, "")
+	return NewQueueManager(repo, nil, testSources(), config, nil, "", nil)
 }
 
 func TestAddDownload_NewURL(t *testing.T) {
@@ -239,7 +240,7 @@ func TestFindCompletedFileUsesEachSourcesNaming(t *testing.T) {
 	write("someone_555.info.json") // sidecars never count
 	require.NoError(t, os.Mkdir(filepath.Join(completedDir, "subdir"), 0755))
 
-	qm := NewQueueManager(newMockRepo(), nil, testSources(), &domain.QueueConfig{}, nil, completedDir)
+	qm := NewQueueManager(newMockRepo(), nil, testSources(), &domain.QueueConfig{}, nil, completedDir, nil)
 	for rawURL, want := range map[string]string{
 		"https://x.com/elonmusk/status/1234567890":       twitterFile,
 		"http://twitter.com/x/status/1234567890/?s=20":   twitterFile,
@@ -282,7 +283,7 @@ func TestAddDownload_FileScanDedup(t *testing.T) {
 		AutoExitOnEmpty: false,
 		EmptyWaitTime:   30 * time.Second,
 	}
-	qm := NewQueueManager(repo, nil, testSources(), config, nil, completedDir)
+	qm := NewQueueManager(repo, nil, testSources(), config, nil, completedDir, nil)
 
 	// Add a download for the same content — should be found on disk and returned as completed
 	dl, err := qm.Submit(SubmitRequest{URL: "https://t.me/somechannel/789", Platform: domain.PlatformTelegram, Mode: domain.ModeDefault})

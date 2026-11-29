@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/source"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
@@ -39,7 +40,7 @@ type QueueManager struct {
 	stopChan              chan struct{}
 	exitChan              chan struct{} // Signals when auto-exit is triggered
 	workerWg              sync.WaitGroup
-	processingURLs        sync.Map   // In-memory guard: URL -> bool, prevents double-dispatch
+	events                *events.Bus
 	addMu                 sync.Mutex // Serializes Submit calls for atomic duplicate check+create
 }
 
@@ -56,8 +57,10 @@ func NewQueueManager(
 	config *domain.QueueConfig,
 	multiLogger *logger.MultiLogger,
 	completedDir string,
+	bus *events.Bus,
 ) *QueueManager {
 	return &QueueManager{
+		events:       bus,
 		repo:         repo,
 		downloadMgr:  downloadMgr,
 		sources:      sources,
@@ -95,9 +98,20 @@ func (qm *QueueManager) Start(ctx context.Context) error {
 		qm.multiLogger.LogQueueEvent("queue_started")
 	}
 
+	// One loop per platform: tasks of a platform run one at a time, while
+	// different platforms run in parallel.
+	wake := make(map[domain.Platform]chan struct{})
+	for _, platform := range qm.sources.Platforms() {
+		wake[platform] = make(chan struct{}, 1)
+		qm.workerWg.Add(1)
+		go qm.runPlatform(ctx, platform, wake[platform])
+	}
+	if qm.events != nil {
+		qm.workerWg.Add(1)
+		go qm.wakeOnQueued(ctx, wake)
+	}
 	qm.workerWg.Add(1)
-	go qm.processQueue(ctx)
-
+	go qm.watchEmpty(ctx)
 	return nil
 }
 
@@ -326,174 +340,6 @@ func (qm *QueueManager) shouldAutoExit(emptyStartTime time.Time) bool {
 		qm.config.AutoExitOnEmpty &&
 		!emptyStartTime.IsZero() &&
 		time.Since(emptyStartTime) > qm.config.EmptyWaitTime
-}
-
-// processQueue processes the download queue
-func (qm *QueueManager) processQueue(ctx context.Context) {
-	defer qm.workerWg.Done()
-
-	ticker := time.NewTicker(qm.config.CheckInterval)
-	defer ticker.Stop()
-
-	emptyStartTime := time.Time{}
-
-	for {
-		select {
-		case <-ctx.Done():
-			if qm.multiLogger != nil {
-				qm.multiLogger.LogQueueEvent("queue_processor_stopped",
-					zap.String("reason", "context_cancelled"))
-			}
-			return
-		case <-qm.stopChan:
-			if qm.multiLogger != nil {
-				qm.multiLogger.LogQueueEvent("queue_processor_stopped",
-					zap.String("reason", "stop_signal"))
-			}
-			return
-		case <-ticker.C:
-			// Get pending downloads
-			pending, err := qm.repo.FindPending()
-			if err != nil {
-				if qm.multiLogger != nil {
-					qm.multiLogger.LogAppError("Failed to fetch pending downloads", zap.Error(err))
-				}
-				continue
-			}
-
-			// Check if there are any active downloads (pending + processing)
-			// This is important for parallel downloads - we need to wait for all to complete
-			activeCount, err := qm.repo.CountActive()
-			if err != nil {
-				if qm.multiLogger != nil {
-					qm.multiLogger.LogAppError("Failed to count active downloads", zap.Error(err))
-				}
-				continue
-			}
-
-			// Diagnostic: log queue state each tick when there's activity
-			if qm.multiLogger != nil && (len(pending) > 0 || activeCount > 0) {
-				qm.multiLogger.LogQueueEvent("queue_tick",
-					zap.Int("pending_count", len(pending)),
-					zap.Int64("active_count", activeCount))
-			}
-
-			if len(pending) == 0 && activeCount == 0 {
-				// Queue is truly empty (no pending and no processing)
-				if emptyStartTime.IsZero() {
-					emptyStartTime = time.Now()
-					if qm.multiLogger != nil {
-						qm.multiLogger.LogQueueEvent("queue_empty")
-					}
-				} else if qm.shouldAutoExit(emptyStartTime) {
-					if qm.multiLogger != nil {
-						qm.multiLogger.LogQueueEvent("queue_auto_exit",
-							zap.String("reason", "empty_timeout"),
-							zap.Duration("wait_time", qm.config.EmptyWaitTime))
-					}
-					close(qm.exitChan)
-					return
-				}
-				continue
-			}
-
-			// Reset empty timer if there are active downloads
-			emptyStartTime = time.Time{}
-
-			// Process downloads in parallel using goroutines
-			for _, download := range pending {
-				// Check if file already exists (might have been completed but status wasn't updated)
-				if qm.skipIfFileExists(download) {
-					continue
-				}
-
-				// Capture the download variable for the goroutine
-				dl := download
-
-				// In-memory dedup guard: skip if this URL is already being processed
-				// This is a belt-and-suspenders check on top of the DB status update
-				if _, alreadyProcessing := qm.processingURLs.LoadOrStore(dl.URL, true); alreadyProcessing {
-					if qm.multiLogger != nil {
-						qm.multiLogger.LogQueueEvent("download_dedup_skipped",
-							zap.String("id", dl.ID),
-							zap.String("url", dl.URL),
-							zap.String("reason", "url_already_processing_in_memory"))
-					}
-					continue
-				}
-
-				// Log dispatch (download stays "queued" until it acquires the semaphore
-				// inside ProcessDownload and is actually started)
-				if qm.multiLogger != nil {
-					qm.multiLogger.LogQueueEvent("download_dispatched",
-						zap.String("id", dl.ID),
-						zap.String("url", dl.URL),
-						zap.String("platform", string(dl.Platform)))
-				}
-
-				// Spawn a goroutine for each download.
-				// The processingURLs sync.Map above prevents re-dispatch on the next tick.
-				// The semaphore in DownloadManager serializes downloads within the same platform.
-				qm.workerWg.Add(1)
-				go func(download *domain.Download) {
-					defer qm.workerWg.Done()
-					defer qm.processingURLs.Delete(download.URL) // Release in-memory guard when done
-
-					if err := qm.downloadMgr.ProcessDownload(ctx, download); err != nil {
-						// Log download failure
-						if qm.multiLogger != nil {
-							qm.multiLogger.LogQueueEvent("download_failed",
-								zap.String("id", download.ID),
-								zap.Error(err))
-							qm.multiLogger.LogAppError("Failed to process download",
-								zap.String("id", download.ID),
-								zap.Error(err))
-						}
-					} else {
-						// Log download completion
-						if qm.multiLogger != nil {
-							qm.multiLogger.LogQueueEvent("download_completed",
-								zap.String("id", download.ID),
-								zap.String("status", string(download.Status)),
-								zap.String("file_path", download.FilePath))
-						}
-					}
-				}(dl)
-			}
-		}
-	}
-}
-
-// skipIfFileExists checks if a download's file already exists and marks it as completed
-// Returns true if the download was skipped
-func (qm *QueueManager) skipIfFileExists(download *domain.Download) bool {
-	// Check if we have a file path and it exists
-	if download.FilePath != "" {
-		exists, timedOut := fileExistsWithin(download.FilePath, fileExistCheckTimeout)
-		if timedOut && qm.multiLogger != nil {
-			qm.multiLogger.LogQueueEvent("queued_file_exists_check_timeout",
-				zap.String("id", download.ID),
-				zap.String("file_path", download.FilePath))
-		}
-		if exists {
-			// File exists, mark as completed
-			download.MarkCompleted(download.FilePath)
-			if err := qm.repo.Update(download); err != nil {
-				if qm.multiLogger != nil {
-					qm.multiLogger.LogAppError("Failed to update download status",
-						zap.String("id", download.ID),
-						zap.Error(err))
-				}
-			}
-			if qm.multiLogger != nil {
-				qm.multiLogger.LogQueueEvent("download_skipped_file_exists",
-					zap.String("id", download.ID),
-					zap.String("file_path", download.FilePath))
-			}
-			return true
-		}
-	}
-	return false
 }
 
 func fileExistsWithin(path string, timeout time.Duration) (bool, bool) {

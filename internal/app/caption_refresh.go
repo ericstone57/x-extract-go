@@ -55,14 +55,12 @@ func (dm *DownloadManager) RefreshCaption(ctx context.Context, id string) (*Capt
 	if dm.eagleImporter == nil {
 		return nil, fmt.Errorf("Eagle is not configured")
 	}
-	// Share the same semaphore as downloads: tdl's session storage is exclusive.
-	sem := dm.platformSemaphores[domain.PlatformTelegram]
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	default:
+	// Take the Telegram slot like a download would: tdl's session storage is exclusive.
+	unlock, ok := dm.TryLockPlatform(domain.PlatformTelegram)
+	if !ok {
 		return nil, ErrCaptionRefreshBusy
 	}
+	defer unlock()
 	if err := dm.eagleImporter.IsAvailable(ctx); err != nil {
 		return nil, fmt.Errorf("open Eagle and try again: %w", err)
 	}

@@ -47,8 +47,12 @@ func (m *mockDownloadManagerRepo) FindByStatus(status domain.DownloadStatus) ([]
 	return nil, nil
 }
 
-func (m *mockDownloadManagerRepo) FindPending() ([]*domain.Download, error) {
+func (m *mockDownloadManagerRepo) Claim(domain.Platform, string) (*domain.Download, error) {
 	return nil, nil
+}
+
+func (m *mockDownloadManagerRepo) SaveClaimed(*domain.Download) error {
+	return nil
 }
 
 func (m *mockDownloadManagerRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {

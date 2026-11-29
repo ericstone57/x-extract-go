@@ -36,7 +36,7 @@ func TestTelegramShortcutSendMessageQueuesAndForwards(t *testing.T) {
 	require.NoError(t, err)
 	defer repo.Close()
 
-	queueMgr := app.NewQueueManager(repo, nil, app.NewSources(domain.DefaultConfig(), nil, nil), &domain.QueueConfig{}, nil, filepath.Join(tempDir, "completed"))
+	queueMgr := app.NewQueueManager(repo, nil, app.NewSources(domain.DefaultConfig(), nil, nil), &domain.QueueConfig{}, nil, filepath.Join(tempDir, "completed"), nil)
 	config := &domain.RemoteConfig{
 		TelegramBotToken:       "123:ABC",
 		TelegramAllowedChatIDs: []int64{1234},
@@ -89,7 +89,7 @@ func TestTelegramShortcutSendMessageRejectsWrongToken(t *testing.T) {
 	require.NoError(t, err)
 	defer repo.Close()
 
-	queueMgr := app.NewQueueManager(repo, nil, app.NewSources(domain.DefaultConfig(), nil, nil), &domain.QueueConfig{}, nil, filepath.Join(tempDir, "completed"))
+	queueMgr := app.NewQueueManager(repo, nil, app.NewSources(domain.DefaultConfig(), nil, nil), &domain.QueueConfig{}, nil, filepath.Join(tempDir, "completed"), nil)
 	handler := NewTelegramShortcutHandler(queueMgr, &domain.RemoteConfig{
 		TelegramBotToken:       "123:ABC",
 		TelegramAllowedChatIDs: []int64{1234},

@@ -55,6 +55,8 @@ type Download struct {
 	UpdatedAt    time.Time       `json:"updated_at" gorm:"autoUpdateTime"`
 	StartedAt    *time.Time      `json:"started_at,omitempty"`
 	CompletedAt  *time.Time      `json:"completed_at,omitempty"`
+	// ClaimID identifies the run that claimed the task (see DownloadRepository.Claim).
+	ClaimID string `json:"-" gorm:"index"`
 }
 
 // DownloadFile represents a file produced by a completed download.

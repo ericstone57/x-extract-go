@@ -177,14 +177,14 @@ x-extract-go/
 
 ## Key Patterns
 
-1. **Per-platform download semaphores**: Each platform (X, Telegram) has limit=1, allowing parallel different-platform downloads while serializing same-platform
+1. **Runner loops**: `QueueManager.Start` runs one loop per registered platform (`runner.go`). Each loop claims the platform's next queued task with `repo.Claim` (atomic queued → processing with a claim ID) and runs it, so a platform runs one task at a time while platforms run in parallel. A queued-task event wakes the loops; `queue.check_interval` is only the fallback
 2. **Queue persistence**: SQLite with GORM for download queue (downloads, telegram_channels, telegram_message_cache)
 3. **XDG config cascade**: `~/.config/x-extract-go/config.yaml` → `$base_dir/config/config.yaml` (user override)
 4. **Multi-logger**: Topic-based logs always enabled in `$base_dir/logs/{topic}-YYYYMMDD.log`
 5. **Embedded dashboard**: Next.js static export embedded via `go:embed`
 6. **Daemon mode**: Server forks to background with `-server-mode` flag; CLI auto-starts server
 7. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
-8. **Cancellation**: Downloads support cancellation with checks at multiple processing points
+8. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
 9. **Orphaned recovery**: On startup, resets stuck "processing" downloads back to "queued"
 10. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
 11. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata

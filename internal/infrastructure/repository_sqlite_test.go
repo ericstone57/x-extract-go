@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -350,4 +351,46 @@ func TestRepositoryPublishesCommittedWrites(t *testing.T) {
 	assert.Equal(t, domain.StatusProcessing, (<-ch).Status)
 	assert.Equal(t, events.Event{Kind: events.TaskDeleted, TaskID: d.ID}, <-ch)
 	assert.Len(t, ch, 0)
+}
+
+func TestClaimIsAtomicAndSaveClaimedRespectsTheClaim(t *testing.T) {
+	repo, err := NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+
+	older := domain.NewDownload("https://x.com/a/status/1", domain.PlatformX, domain.ModeDefault)
+	newer := domain.NewDownload("https://x.com/a/status/2", domain.PlatformX, domain.ModeDefault)
+	newer.CreatedAt = older.CreatedAt.Add(time.Second)
+	other := domain.NewDownload("https://t.me/c/1/2", domain.PlatformTelegram, domain.ModeDefault)
+	for _, d := range []*domain.Download{newer, older, other} {
+		require.NoError(t, repo.Create(d))
+	}
+
+	first, err := repo.Claim(domain.PlatformX, "run-1")
+	require.NoError(t, err)
+	require.Equal(t, older.ID, first.ID, "oldest first")
+	assert.Equal(t, domain.StatusProcessing, first.Status)
+	second, err := repo.Claim(domain.PlatformX, "run-2")
+	require.NoError(t, err)
+	require.Equal(t, newer.ID, second.ID)
+	none, err := repo.Claim(domain.PlatformX, "run-3")
+	require.NoError(t, err)
+	assert.Nil(t, none, "each task is claimed once")
+
+	first.IncrementRetry()
+	require.NoError(t, repo.SaveClaimed(first))
+
+	// The user cancels: the run's later writes must not undo it.
+	cancelled, _ := repo.FindByID(first.ID)
+	cancelled.Status = domain.StatusCancelled
+	require.NoError(t, repo.Update(cancelled))
+	first.MarkCompleted("/tmp/a.mp4")
+	assert.ErrorIs(t, repo.SaveClaimed(first), domain.ErrNotClaimed)
+	saved, _ := repo.FindByID(first.ID)
+	assert.Equal(t, domain.StatusCancelled, saved.Status)
+	assert.Equal(t, 1, saved.RetryCount)
+
+	// A stale claim ID is rejected too.
+	second.ClaimID = "someone-else"
+	assert.ErrorIs(t, repo.SaveClaimed(second), domain.ErrNotClaimed)
 }

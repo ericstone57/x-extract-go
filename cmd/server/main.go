@@ -183,7 +183,7 @@ func runServer() {
 	}
 
 	// Initialize queue manager
-	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir())
+	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir(), bus)
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
 	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir

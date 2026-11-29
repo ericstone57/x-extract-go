@@ -11,17 +11,27 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/source"
-	"go.uber.org/zap"
 )
 
-type fileSource struct{}
+// fileSource writes one file, after waiting on block if set.
+type fileSource struct{ block chan struct{} }
 
 func (fileSource) Platform() domain.Platform { return domain.PlatformGallery }
 func (fileSource) Match(*url.URL) bool       { return true }
-func (fileSource) Download(_ context.Context, job *source.Job) (*source.Result, error) {
+func (s fileSource) Download(ctx context.Context, job *source.Job) (*source.Result, error) {
+	if s.block != nil {
+		select {
+		case <-s.block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	path := filepath.Join(job.Dir, "a.jpg")
 	return &source.Result{Files: []string{path}}, os.WriteFile(path, []byte("jpg"), 0644)
 }
@@ -38,21 +48,43 @@ func (s *recordingSink) Deliver(_ context.Context, task *domain.Download) error 
 	return s.err
 }
 
-func TestCompletedTaskIsDeliveredToEverySinkInOrder(t *testing.T) {
+// startQueue runs a queue over a real database with src as the only source.
+// The check interval is long, so tasks only start promptly if events wake
+// the runner.
+func startQueue(t *testing.T, src source.Source) (*QueueManager, *DownloadManager, *infrastructure.SQLiteDownloadRepository) {
+	t.Helper()
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
-	defer repo.Close()
-	config := &domain.DownloadConfig{BaseDir: t.TempDir()}
-	dm := NewDownloadManager(repo, source.NewRegistry(fileSource{}), config, zap.NewNop())
+	t.Cleanup(func() { repo.Close() })
+	repo.Events = events.NewBus()
+	sources := source.NewRegistry(src)
+	dm := NewDownloadManager(repo, sources, &domain.DownloadConfig{BaseDir: t.TempDir()}, zap.NewNop())
+	qm := NewQueueManager(repo, dm, sources, &domain.QueueConfig{CheckInterval: time.Hour}, nil, "", repo.Events)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.NoError(t, qm.Start(ctx))
+	return qm, dm, repo
+}
+
+func waitStatus(t *testing.T, repo domain.DownloadRepository, id string, want domain.DownloadStatus) *domain.Download {
+	t.Helper()
+	var task *domain.Download
+	require.Eventually(t, func() bool {
+		task, _ = repo.FindByID(id)
+		return task != nil && task.Status == want
+	}, 5*time.Second, 10*time.Millisecond, "task never became %s", want)
+	return task
+}
+
+func TestSubmittedTaskRunsAndIsDeliveredToEverySinkInOrder(t *testing.T) {
+	qm, dm, repo := startQueue(t, fileSource{})
 	got := make(chan *domain.Download, 2)
 	// A failing sink does not stop the next one or fail the task.
 	dm.AddSink(&recordingSink{name: "first", got: got, err: errors.New("offline")})
 	dm.AddSink(&recordingSink{name: "second", got: got})
 
-	task := domain.NewDownload("https://example.com/a", domain.PlatformGallery, domain.ModeDefault)
-	require.NoError(t, repo.Create(task))
-	require.NoError(t, dm.ProcessDownload(context.Background(), task))
-
+	task, err := qm.Submit(SubmitRequest{URL: "https://example.com/a"})
+	require.NoError(t, err)
 	for i := 0; i < 2; i++ {
 		select {
 		case delivered := <-got:
@@ -63,7 +95,29 @@ func TestCompletedTaskIsDeliveredToEverySinkInOrder(t *testing.T) {
 			t.Fatal("sink was not called")
 		}
 	}
-	saved, err := repo.FindByID(task.ID)
+	waitStatus(t, repo, task.ID, domain.StatusCompleted)
+}
+
+func TestCancelledRunKeepsCancelledStatus(t *testing.T) {
+	block := make(chan struct{})
+	qm, dm, repo := startQueue(t, fileSource{block: block})
+	task, err := qm.Submit(SubmitRequest{URL: "https://example.com/a"})
 	require.NoError(t, err)
-	assert.Equal(t, domain.StatusCompleted, saved.Status)
+	waitStatus(t, repo, task.ID, domain.StatusProcessing)
+
+	// The caption refresh path sees the platform as busy while a task runs.
+	_, free := dm.TryLockPlatform(domain.PlatformGallery)
+	assert.False(t, free)
+
+	require.NoError(t, dm.CancelDownload(task.ID))
+	close(block)
+	require.Eventually(t, func() bool {
+		unlock, ok := dm.TryLockPlatform(domain.PlatformGallery)
+		if ok {
+			unlock()
+		}
+		return ok
+	}, 5*time.Second, 10*time.Millisecond, "run did not stop")
+	saved := waitStatus(t, repo, task.ID, domain.StatusCancelled)
+	assert.Empty(t, saved.FilePath)
 }

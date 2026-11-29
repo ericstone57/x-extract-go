@@ -220,7 +220,7 @@ func TestRefreshCaptionFailuresPreserveTask(t *testing.T) {
 				download.Status = domain.StatusProcessing
 				require.NoError(t, manager.repo.Update(download))
 			case "busy":
-				manager.platformSemaphores[domain.PlatformTelegram] <- struct{}{}
+				manager.platformLock(domain.PlatformTelegram).Lock()
 			case "missing task":
 				id = "missing"
 			}

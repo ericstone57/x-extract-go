@@ -52,6 +52,7 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 		&domain.QueueConfig{},
 		nil,
 		completedDir,
+		nil,
 	)
 	handler := NewFileHandler(
 		queueMgr,
