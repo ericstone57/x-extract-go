@@ -193,6 +193,11 @@ eagle:
   # Retries for Eagle API import calls
   max_retries: 3
 
+  # Files per Eagle item/add call during automatic import (eagle-import has
+  # its own --batch-size). Eagle imports a batch in parallel; use 3-8 for a
+  # library on a NAS or spinning disk.
+  batch_size: 50
+
   # Move imported files and sidecars to completed/imported/
   move_on_success: true
   imported_subdir: imported

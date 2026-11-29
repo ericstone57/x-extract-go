@@ -312,6 +312,11 @@ eagle:
   # Retries for Eagle API import calls
   max_retries: 3
 
+  # Files per Eagle item/add call during automatic import (eagle-import has
+  # its own --batch-size). Eagle imports a batch in parallel; use 3-8 for a
+  # library on a NAS or spinning disk.
+  batch_size: 50
+
   # Move imported files and sidecars to completed/imported/
   move_on_success: true
   imported_subdir: imported
@@ -438,6 +443,8 @@ func validateConfig(config *domain.Config) error {
 		return fmt.Errorf("telegram profile not configured")
 	}
 
+	fillEmptySettings(config)
+
 	if config.Remote.Enabled && config.Remote.AuthToken == "" {
 		return fmt.Errorf("remote auth token is required when remote.enabled is true")
 	}
@@ -481,6 +488,38 @@ func validateConfig(config *domain.Config) error {
 	}
 
 	return nil
+}
+
+// fillEmptySettings uses the default for settings written out as empty or
+// zero, which have no sensible meaning: an empty imported_subdir would make
+// "moved after import" the completed folder itself, an empty Eagle endpoint
+// would leave Eagle unreachable.
+func fillEmptySettings(config *domain.Config) {
+	defaults := domain.DefaultConfig()
+	if config.Logging.Level == "" {
+		config.Logging.Level = defaults.Logging.Level
+	}
+	if config.Remote.MaxPreviewSize <= 0 {
+		config.Remote.MaxPreviewSize = defaults.Remote.MaxPreviewSize
+	}
+	if config.Remote.TelegramPollTimeout <= 0 {
+		config.Remote.TelegramPollTimeout = defaults.Remote.TelegramPollTimeout
+	}
+	if config.Remote.SendMaxFileSize <= 0 {
+		config.Remote.SendMaxFileSize = defaults.Remote.SendMaxFileSize
+	}
+	if strings.TrimSpace(config.Eagle.APIEndpoint) == "" {
+		config.Eagle.APIEndpoint = defaults.Eagle.APIEndpoint
+	}
+	if config.Eagle.BatchSize <= 0 {
+		config.Eagle.BatchSize = defaults.Eagle.BatchSize
+	}
+	if config.Eagle.MaxRetries <= 0 {
+		config.Eagle.MaxRetries = defaults.Eagle.MaxRetries
+	}
+	if strings.Trim(strings.TrimSpace(config.Eagle.ImportedSubdir), "/.") == "" {
+		config.Eagle.ImportedSubdir = defaults.Eagle.ImportedSubdir
+	}
 }
 
 // isLoopbackHost reports whether host only accepts connections from this machine.

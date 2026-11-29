@@ -76,3 +76,22 @@ func TestBaseDirOverrideFileMergesOverSystemConfig(t *testing.T) {
 	assert.Equal(t, 5, got.Download.MaxRetries, "keys the override omits keep the system value")
 	assert.Equal(t, base, got.Download.BaseDir)
 }
+
+func TestEmptySettingsFallBackToDefaults(t *testing.T) {
+	config := domain.DefaultConfig()
+	config.Server.Host = "localhost"
+	config.Queue.DatabasePath = "queue.db"
+	config.Eagle.ImportedSubdir = ""
+	config.Eagle.APIEndpoint = " "
+	config.Eagle.BatchSize = 0
+	config.Logging.Level = ""
+	config.Remote.TelegramPollTimeout = 0
+	require.NoError(t, validateConfig(config))
+
+	defaults := domain.DefaultConfig()
+	assert.Equal(t, defaults.Eagle.ImportedSubdir, config.Eagle.ImportedSubdir)
+	assert.Equal(t, defaults.Eagle.APIEndpoint, config.Eagle.APIEndpoint)
+	assert.Equal(t, defaults.Eagle.BatchSize, config.Eagle.BatchSize)
+	assert.Equal(t, "info", config.Logging.Level)
+	assert.Equal(t, 25*time.Second, config.Remote.TelegramPollTimeout)
+}
