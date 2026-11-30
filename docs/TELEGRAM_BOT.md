@@ -2,6 +2,8 @@
 
 Paste or forward a social-post link. The bot opens a compact control message and updates it as the task progresses. It reuses that message for navigation and status checks instead of posting a new reply for every tap. Status changes are quiet and are not broadcast to every allowed chat. Every typed command, search, or submitted link gets one fresh reply at the bottom of the chat, even if the content has not changed. Button taps and background progress edit that reply. Historical bot messages are not deleted.
 
+To create the bot and configure the server (`remote.telegram_*` keys), see [Telegram remote control setup](TELEGRAM_SETUP.md).
+
 ## Finding tasks and files
 
 | Input | Result |
@@ -11,12 +13,14 @@ Paste or forward a social-post link. The bot opens a compact control message and
 | `/search mountain` or `find mountain` | Search caption, source URL, or task ID |
 | `/files` or `file history` | Persistent file records and saved locations |
 | `/files mountain` or `find files mountain` | Search filenames and original source links |
-| `/status <task_id>` | Open a specific task |
+| `/status <task_id>` or `/tasks <task_id>` | Open a specific task |
 | `/files <task_id>` | File records for that task |
 | `/send <task_id> [file_id ...]` | Request file delivery explicitly |
-| `/help` | Open the short getting-started guide |
+| `/add <link ...>` (also `/link`, `/crawl`) | Queue links; plain pasted links work too |
+| `/cancel <task_id>`, `/retry <task_id>` | Change a task; without an ID, pick from active tasks |
+| `/help` or `/start` | Open the short getting-started guide |
 
-Plain text is treated as task search unless a file-search prompt is active. Natural interaction uses predictable built-in phrases, not an external language model. A `find` or `search` request containing a URL searches it rather than queuing another download. `/add`, `/crawl`, `/retry`, and `/cancel` remain supported.
+Plain text is treated as task search unless a file-search prompt is active. Natural interaction uses predictable built-in phrases, not an external language model. A `find` or `search` request containing a URL searches it rather than queuing another download. Up to 20 links can be queued per message; they go through the same queue and duplicate check as the dashboard and API. The bot registers its main commands with Telegram (`setMyCommands`) on startup, so they appear in the chat's command menu.
 
 Previous/Next browse the entire catalog. Opening an item preserves a Back to results button with the search and page. Archived tasks have a separate view. File records show destinations and Eagle identifiers even when local media has been removed. A record does not prove the file is currently accessible.
 
@@ -43,3 +47,7 @@ File lookup asks Eagle (Web API v2 `item/get`, filtered by source URL) for sourc
 Availability checks stop waiting after 20 seconds. A stalled filesystem worker is bounded to prevent repeated clicks from accumulating workers. Uploads have a two-minute deadline, a known multipart content length, and a separate concurrency guard. Explicit Telegram rejections and storage failures have actionable messages. Network timeouts remain uncertain and are never automatically retried.
 
 API references: [Eagle Web API v2 item endpoints](https://developer.eagle.cool/web-api/api/item), [Eagle Web API v2 library info](https://developer.eagle.cool/web-api/api/library), and [Telegram sendDocument](https://core.telegram.org/bots/api#senddocument).
+
+## Apple Shortcuts
+
+The server also accepts Telegram-style `POST /bot<token>/sendMessage` requests from Apple Shortcuts: it queues the links in `text` for an allowed `chat_id`, then forwards the message to Telegram. Setup is in [Telegram remote control setup](TELEGRAM_SETUP.md#apple-shortcuts).

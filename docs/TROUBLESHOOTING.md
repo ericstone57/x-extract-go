@@ -1,223 +1,203 @@
 # Troubleshooting Guide
 
+Paths below use the defaults: config in `~/.config/x-extract-go/`, data
+(`base_dir`) in `~/Downloads/x-download/`. Commands use the binaries installed
+by `make deploy` in `~/.local/bin` (`x-extract-server`, `x-extract-cli`).
+
+## Log Files
+
+| What | Where |
+| --- | --- |
+| Application log (JSON, `logging.level`) | `$base_dir/logs/app-YYYYMMDD.log` |
+| Queue events (JSON) | `$base_dir/logs/queue-YYYYMMDD.log` |
+| Errors only (JSON) | `$base_dir/logs/error-YYYYMMDD.log` |
+| Eagle imports | `$base_dir/logs/import-YYYYMMDD.log` |
+| One task's tool output | `$base_dir/logs/dl-<task-id>.log` |
+| launchd stdout/stderr | `~/Library/Logs/x-extract/launchd-stdout.log`, `launchd-stderr.log` |
+
+Startup failures before logging is set up (a config error, for example) only
+reach launchd's stderr file.
+
+```bash
+tail -f ~/Downloads/x-download/logs/app-$(date +%Y%m%d).log
+x-extract-cli logs <task-id>          # a task's tool output
+x-extract-cli server logs             # prints the launchd log paths
+```
+
+The dashboard's Logs page and `GET /api/v1/logs/:category` read the same files.
+
 ## Common Issues
 
 ### Server Won't Start
 
-#### Issue: Port already in use
+#### Port already in use
 ```
-Error: listen tcp :8080: bind: address already in use
-```
-
-**Solution:**
-1. Check if another instance is running:
-   ```bash
-   lsof -i :8080
-   ```
-2. Kill the process or change the port in config:
-   ```yaml
-   server:
-     port: 8081
-   ```
-
-#### Issue: Database locked
-```
-Error: database is locked
+listen tcp localhost:9091: bind: address already in use
 ```
 
-**Solution:**
-1. Ensure no other instance is running
-2. Remove the lock file:
-   ```bash
-   rm ~/Downloads/x-download/config/queue.db-shm
-   rm ~/Downloads/x-download/config/queue.db-wal
-   ```
+Another server is probably running (often the LaunchAgent):
+
+```bash
+x-extract-cli server status
+lsof -iTCP:9091 -sTCP:LISTEN -P
+```
+
+Stop it (`x-extract-cli server stop`, or `make kill` for a stray process) or
+change `server.port`.
+
+#### Invalid configuration
+```
+Failed to load config: invalid configuration: ...
+```
+
+Fix the key the message names. Common ones:
+
+- `remote.auth_token is required when server.host ("0.0.0.0") is reachable beyond this machine`:
+  set `remote.auth_token`, or keep `server.host` at `localhost`/`127.0.0.1`.
+- `remote auth token is required when remote.enabled is true`
+- `telegram bot remote control requires telegram_allowed_chat_ids or telegram_chat_id`
+- `relay.url must be an http(s) URL when relay.enabled is true` (see [RELAY.md](RELAY.md))
+
+Config is read from, lowest to highest priority: built-in defaults,
+`~/.config/x-extract-go/config.yaml` (created with comments if missing; the
+directory follows `$XDG_CONFIG_HOME` when set), `$base_dir/config/config.yaml`,
+then `XEXTRACT_*` environment variables (for example
+`XEXTRACT_SERVER_PORT=9092`). A setting written as empty falls back to its
+default.
+
+#### Database locked
+```
+database is locked
+```
+
+The queue database is `~/.config/x-extract-go/queue.db` unless
+`queue.database_path` says otherwise. Make sure only one server uses it
+(`x-extract-cli server status`, `pgrep -fl x-extract-server`). The CLI never
+opens the database, so it is never the culprit. Don't delete database files
+while a server is running.
+
+### Server Stops on Its Own
+
+A server started by the CLI (or by running `x-extract-server` without flags)
+exits after the queue has been empty for `queue.empty_wait_time` (default 30s)
+when `queue.auto_exit_on_empty` is on. The LaunchAgent passes `-no-exit`, and
+the relay keeps the server up too. For an always-on server, install the
+LaunchAgent (see [DEPLOYMENT.md](DEPLOYMENT.md)) or set
+`queue.auto_exit_on_empty: false`.
 
 ### Download Failures
 
-#### Issue: yt-dlp not found
-```
-Error: exec: "yt-dlp": executable file not found in $PATH
+#### yt-dlp, tdl or gallery-dl not found
+
+At startup the server looks for each tool in this order, and logs
+`Resolved external tool` or `External tool not available` in the app log:
+
+1. The configured path (`twitter.ytdlp_binary`, `telegram.tdl_binary`,
+   `gallerydl.gallerydl_binary`), if it is not just the bare tool name
+2. `PATH` (skipped when `download.prefer_managed_binaries` is on)
+3. The managed directory, `download.bin_dir` (default
+   `~/.config/x-extract-go/bin/`)
+
+If none is found and `download.auto_install` is on (the default), it downloads
+the tool from its GitHub releases into the managed directory. On macOS,
+gallery-dl has no release binary, so it is installed with `pip3` and needs
+`python3` on `PATH`.
+
+A LaunchAgent gets a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), so tools
+installed with Homebrew are not seen there. Either let the server use managed
+copies or set the full path in config. Check and manage the tools with:
+
+```bash
+x-extract-cli tools status
+x-extract-cli tools install yt-dlp
+x-extract-cli tools update gallery-dl
 ```
 
-**Solution:**
-1. Install yt-dlp:
-   ```bash
-   pip install yt-dlp
-   # or
-   brew install yt-dlp
-   ```
-2. Verify installation:
-   ```bash
-   which yt-dlp
-   ```
-3. Update config if needed:
-   ```yaml
-   twitter:
-     ytdlp_binary: /path/to/yt-dlp
-   ```
+ffmpeg is not managed; yt-dlp needs it on its `PATH` to merge video and audio.
 
-#### Issue: tdl not found
+#### X download fails with 403 or asks to log in
 ```
-Error: exec: "tdl": executable file not found in $PATH
+HTTP Error 403: Forbidden
 ```
 
-**Solution:**
-1. Install tdl from https://github.com/iyear/tdl
-2. Verify installation:
-   ```bash
-   which tdl
-   ```
-3. Update config if needed:
-   ```yaml
-   telegram:
-     tdl_binary: /path/to/tdl
-   ```
+Export your x.com cookies from the browser (Netscape cookie format) to
+`$base_dir/cookies/x.com/default.cookie`, or point `twitter.cookie_file` at
+the file.
 
-#### Issue: Twitter download fails with 403
-```
-Error: HTTP Error 403: Forbidden
+#### Telegram: not authorized
+
+Log tdl in with the session settings from the config (`telegram.profile`,
+`telegram.storage_type`, `telegram.storage_path`; default profile `default`):
+
+```bash
+x-extract-cli tools tdl-login              # QR code login
+x-extract-cli tools tdl-login --type code  # phone code
 ```
 
-**Solution:**
-1. Update your Twitter cookies:
-   ```bash
-   # Export cookies from browser using extension
-   # Save to ~/Downloads/x-download/cookies/x.com/default.cookie
-   ```
-2. Ensure cookie file path is correct in config:
-   ```yaml
-   twitter:
-     cookie_file: $HOME/Downloads/x-download/cookies/x.com/default.cookie
-   ```
-
-#### Issue: Telegram authentication required
-```
-Error: not authorized
-```
-
-**Solution:**
-1. Login to Telegram using tdl:
-   ```bash
-   tdl login -n default
-   ```
-2. Follow the authentication prompts
-3. Verify profile in config matches:
-   ```yaml
-   telegram:
-     profile: default
-   ```
+It stops the server during login and starts it again afterwards.
 
 ### Queue Issues
 
-#### Issue: Downloads stuck in "processing"
-```
-Status shows "processing" but nothing happens
-```
+#### Downloads stuck in "processing"
 
-**Solution:**
-1. Check server logs:
+1. Look at what the tool is doing: `x-extract-cli logs <task-id>` or the
+   task's `dl-<task-id>.log`.
+2. Cancel it, which stops the running tool, then retry:
    ```bash
-   tail -f ~/Downloads/x-download/x-extract.log
+   x-extract-cli cancel <task-id>
+   x-extract-cli retry <task-id>
    ```
-2. Restart the server:
+3. Restarting the server also helps: shutdown puts running tasks back in the
+   queue, and at startup any task still "processing" after a crash is reset to
+   "queued".
    ```bash
-   # If running as service
-   systemctl restart x-extract
-   
-   # If running manually
-   pkill x-extract-server
-   ./bin/x-extract-server
+   make restart-service      # or: x-extract-cli server restart
    ```
-3. Manually reset stuck downloads:
+
+Each platform runs one task at a time, so a long X timeline download holds up
+other X links, but not Telegram ones.
+
+#### Downloads stay "queued"
+
+1. Check the server is running and its queue started:
    ```bash
-   x-extract-cli cancel <download-id>
-   x-extract-cli retry <download-id>
+   x-extract-cli server health     # /health and /ready
    ```
-
-#### Issue: Queue not processing
-```
-Downloads stay in "queued" status
-```
-
-**Solution:**
-1. Check if queue manager is running:
-   ```bash
-   curl http://localhost:8080/health
-   ```
-2. Check configuration:
-   ```yaml
-   download:
-     auto_start_workers: true
-   ```
-3. Restart the server
-
-### Configuration Issues
-
-#### Issue: Config file not found
-```
-Error: failed to read config file
-```
-
-**Solution:**
-1. Create config file:
-   ```bash
-   mkdir -p ~/.x-extract
-   cp configs/config.yaml ~/.x-extract/config.yaml
-   ```
-2. Or specify config path:
-   ```bash
-   CONFIG_PATH=/path/to/config.yaml ./bin/x-extract-server
-   ```
-
-#### Issue: Invalid configuration
-```
-Error: invalid configuration: download base directory not configured
-```
-
-**Solution:**
-1. Check required fields in config:
-   ```yaml
-   download:
-     base_dir: $HOME/Downloads/x-download
-   queue:
-     database_path: $HOME/Downloads/x-download/config/queue.db
-   telegram:
-     profile: default
-   ```
+2. Make sure `download.auto_start_workers` is `true` (the default).
+3. Look for errors in the app and error logs, then restart the server.
 
 ### Permission Issues
 
-#### Issue: Cannot create directories
+The server needs no macOS Full Disk Access or Files and Folders grant for normal
+use.
+
+#### Cannot create directories
 ```
-Error: failed to create directory: permission denied
+failed to create directory ...: permission denied
 ```
 
-**Solution:**
-1. Check directory permissions:
-   ```bash
-   ls -la ~/Downloads/
-   ```
-2. Create directories manually:
-   ```bash
-   mkdir -p ~/Downloads/x-download
-   chmod 755 ~/Downloads/x-download
-   ```
+The server creates `base_dir` and its `config/`, `cookies/`, `incoming/`,
+`completed/` and `logs/` folders. Check that `download.base_dir` points
+somewhere you can write:
 
-#### Issue: Cannot write to database
-```
-Error: attempt to write a readonly database
+```bash
+ls -ld ~/Downloads/x-download
 ```
 
-**Solution:**
-1. Check database file permissions:
-   ```bash
-   ls -la ~/Downloads/x-download/queue.db
-   ```
-2. Fix permissions:
-   ```bash
-   chmod 644 ~/Downloads/x-download/queue.db
-   ```
+#### Cannot write to database
+```
+attempt to write a readonly database
+```
+
+Check the owner and mode of `~/.config/x-extract-go/queue.db` (or
+`queue.database_path`) and its folder. This usually means it was created by
+another user, for example by running the server with `sudo`.
+
+#### Dashboard thumbnails fail with `thumbnail_access_denied`
+
+macOS refused the server read access to the Eagle library's files (for example
+on another volume). Other features keep working; see the thumbnail notes in
+[API.md](API.md#get-apiv1catalogfilesidthumbnail).
 
 ## macOS LaunchAgent Problems
 
@@ -228,12 +208,15 @@ LaunchAgent is failing or stuck.
 ### Quick status check
 
 ```bash
+x-extract-cli server status
+# or
 launchctl print gui/$(id -u)/com.x-extract.server | \
   grep -E "state|last exit|runs|pid"
 ```
 
 Healthy output usually has `state = running` and a `pid`. If `runs` is climbing
-every 10s, the service is in a restart loop.
+every 10s, the service is in a restart loop: read
+`~/Library/Logs/x-extract/launchd-stderr.log` and the error log.
 
 ### EX_CONFIG failures
 
@@ -241,7 +224,8 @@ If `launchctl list | grep x-extract` shows `78` or `launchctl print` shows
 `last exit code = 78`, launchd usually refused to spawn the process before the
 server code ran. Check:
 
-1. The binary must be on local disk, not under `~/Library/Mobile Documents/`.
+1. The binary must be on local disk, not under `~/Library/Mobile Documents/`
+   (iCloud Drive).
 2. `StandardOutPath` and `StandardErrorPath` must not be under TCC-protected
    folders such as `~/Downloads`, `~/Documents`, or `~/Desktop`.
 
@@ -263,50 +247,34 @@ tail -f ~/Library/Logs/x-extract/launchd-stderr.log
 
 ### Enable Debug Logging
 
-Update config:
+Set the level in config and restart:
+
 ```yaml
 logging:
   level: debug
-  format: console
-  output_path: stdout
 ```
 
-Or set environment variable:
-```bash
-XEXTRACT_LOGGING_LEVEL=debug ./bin/x-extract-server
-```
-
-### View Logs
+For a foreground run, the environment works too:
 
 ```bash
-# Server logs (if using systemd)
-journalctl -u x-extract -f
-
-# Application logs
-tail -f ~/Downloads/x-download/x-extract.log
+XEXTRACT_LOGGING_LEVEL=debug ~/.local/bin/x-extract-server -server-mode -no-exit
 ```
+
+Stop the LaunchAgent first (see [DEPLOYMENT.md](DEPLOYMENT.md#foreground-run)).
 
 ### Check System Resources
 
 ```bash
-# Check disk space
-df -h ~/Downloads/x-download
-
-# Check memory usage
-ps aux | grep x-extract
-
-# Check open files
-lsof -p $(pgrep x-extract-server)
+df -h ~/Downloads/x-download          # disk space
+ps aux | grep x-extract               # memory
+lsof -p $(pgrep -f x-extract-server)  # open files
 ```
 
 ## Getting Help
 
-If you're still experiencing issues:
+When reporting a problem, include:
 
-1. Check the [GitHub Issues](https://github.com/yourusername/x-extract-go/issues)
-2. Enable debug logging and collect logs
-3. Create a new issue with:
-   - Error message
-   - Configuration (sanitized)
-   - Steps to reproduce
-   - System information (OS, Go version, etc.)
+- The error message and the relevant log lines
+- Your configuration, with tokens, chat IDs and cookies removed
+- Steps to reproduce
+- macOS and Go versions

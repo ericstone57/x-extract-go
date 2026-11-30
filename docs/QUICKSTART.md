@@ -1,212 +1,164 @@
 # Quick Start Guide
 
-Get X-Extract Go up and running in 5 minutes!
+Get X-Extract Go up and running in 5 minutes.
 
 ## Prerequisites
 
-Before you begin, ensure you have:
+- **Go 1.21+** ([download](https://go.dev/dl/)) and a C toolchain for cgo (the
+  SQLite driver needs it; on macOS install the Xcode Command Line Tools)
+- **Bun** ([install](https://bun.sh)) to build the embedded dashboard
 
-- **Go 1.21+** installed ([download](https://go.dev/dl/))
-- **yt-dlp** for X/Twitter downloads ([install](https://github.com/yt-dlp/yt-dlp#installation))
-- **tdl** for Telegram downloads ([install](https://github.com/iyear/tdl))
-- **SQLite3** (usually pre-installed on macOS/Linux)
-
-### Quick Install External Tools
-
-```bash
-# macOS
-brew install yt-dlp
-
-# Linux
-pip install yt-dlp
-
-# tdl (all platforms)
-# Download from https://github.com/iyear/tdl/releases
-```
+The download tools (**yt-dlp** for X, **tdl** for Telegram, **gallery-dl** for
+Instagram, X timelines and other sites) are installed automatically into
+`~/.config/x-extract-go/bin/` when the server starts and does not find them in
+`PATH`. To use your own copies instead, install them yourself
+(e.g. `brew install yt-dlp gallery-dl`) or set `download.auto_install: false`.
 
 ## Installation
 
-### Option 1: From Source (Recommended for Development)
-
 ```bash
-# Clone the repository
 git clone https://github.com/yourusername/x-extract-go.git
 cd x-extract-go
 
-# Download dependencies
-make deps
+make deps    # download Go modules
+make build   # build the dashboard and both binaries
 
-# Build
-make build
-
-# Binaries will be in bin/
 ls bin/
-# x-extract-server
 # x-extract-cli
+# x-extract-server
+```
+
+Optionally put the binaries on your `PATH` (`make deploy` copies them to
+`~/.local/bin`) and add a short name:
+
+```bash
+make deploy
+ln -s ~/.local/bin/x-extract-cli ~/.local/bin/x-extract
 ```
 
 ## Configuration
 
-### 1. Create Configuration File
+On first start the server writes a commented config file to
+`~/.config/x-extract-go/config.yaml`. The defaults work as they are; edit that
+file only to change them. [`configs/config.yaml`](../configs/config.yaml)
+documents every option.
 
-```bash
-# Create config directory
-mkdir -p ~/.x-extract
-
-# Copy default config
-cp configs/config.yaml ~/.x-extract/config.yaml
-
-# Edit configuration
-nano ~/.x-extract/config.yaml
-```
-
-### 2. Essential Configuration
-
-Edit `~/.x-extract/config.yaml`:
+Common settings:
 
 ```yaml
 server:
   host: localhost
-  port: 8080
+  port: 9091
 
 download:
-  base_dir: $HOME/Downloads/x-download
-  completed_dir: $HOME/Downloads/x-download/completed
-  incoming_dir: $HOME/Downloads/x-download/incoming
-  cookies_dir: $HOME/Downloads/x-download/cookies
-  logs_dir: $HOME/Downloads/x-download/logs
-  config_dir: $HOME/Downloads/x-download/config
-  max_retries: 3
-  concurrent_limit: 1
-  auto_start_workers: true
+  base_dir: ""        # empty = $HOME/Downloads/x-download
 
 queue:
-  database_path: $HOME/Downloads/x-download/config/queue.db
-  check_interval: 10s
+  auto_exit_on_empty: true   # stop the server after 30s with nothing to do
 
 telegram:
-  profile: default  # Your tdl profile name
-  storage_path: $HOME/Downloads/x-download/cookies/telegram/default
-  use_group: true
-  rewrite_ext: true
-
-twitter:
-  cookie_file: $HOME/Downloads/x-download/cookies/x.com/default.cookie
-
-notification:
-  enabled: true
-  method: osascript
-
-logging:
-  level: info
-  format: console
-  output_path: auto  # Creates date-based logs (YYYYMMDD.log)
+  profile: default    # tdl session name
 ```
 
-**Note**: All subdirectories are created automatically on first run. If you have an existing installation, files will be automatically migrated to the new structure.
+Settings can also come from `$base_dir/config/config.yaml` (overrides the
+file above) and from `XEXTRACT_*` environment variables, e.g.
+`XEXTRACT_SERVER_PORT=9092`.
 
-### 3. Setup Telegram (if using)
+The data directories (`incoming/`, `completed/`, `cookies/`, `logs/`,
+`config/`) are created under `base_dir` automatically. The queue database is
+`~/.config/x-extract-go/queue.db`.
+
+### Telegram (optional)
+
+Log tdl in with the session storage from your config:
 
 ```bash
-# Login to Telegram with tdl
-tdl login -n default
-
-# Follow the prompts to authenticate
+x-extract-cli tools tdl-login
 ```
 
-### 4. Setup Twitter Cookies (if needed)
+### Cookies (optional)
 
-Export cookies from your browser:
-1. Install a cookie export extension
-2. Export cookies for x.com
-3. Save to `~/Downloads/x-download/cookies/x.com/default.cookie`
+For posts that need a login, export your browser cookies for the site in
+Netscape format and save them as `$base_dir/cookies/<site>/default.cookie`,
+for example `~/Downloads/x-download/cookies/x.com/default.cookie` or
+`.../cookies/instagram.com/default.cookie`.
 
 ## Running the Application
 
-### Start the Server
+You usually don't start the server by hand: every CLI command starts it when
+it isn't running. To start it yourself:
 
 ```bash
-# Using make
-make run-server
-
-# Or directly
 ./bin/x-extract-server
-
-# With custom config
-CONFIG_PATH=/path/to/config.yaml ./bin/x-extract-server
+# Server started as daemon (PID: 12345)
 ```
 
-You should see:
-```
-INFO  Starting X-Extract server...
-INFO  Server listening on localhost:8080
-INFO  Queue manager started
+It forks into the background and, by default, exits once the queue has been
+empty for 30 seconds. To run it in the foreground and keep it running:
+
+```bash
+./bin/x-extract-server -server-mode -no-exit
 ```
 
-### Access the Web Interface
+Server logs go to `$base_dir/logs/app-YYYYMMDD.log`. On macOS you can install
+it as an always-on LaunchAgent with `make install-service`; see the
+[Deployment and Upgrade Guide](DEPLOYMENT.md).
 
-Open your browser and navigate to:
+### Open the Dashboard
+
 ```
-http://localhost:8080
+http://localhost:9091
 ```
 
-You should see the X-Extract dashboard with:
-- Statistics panel
-- Add download form
-- Downloads list
+The dashboard shows statistics, the download list and an add-download dialog.
+It updates live.
 
 ## Your First Download
 
-### Using the Web Interface
+### Using the Dashboard
 
-1. Open http://localhost:8080
-2. Enter a URL in the input field:
-   - X/Twitter: `https://x.com/username/status/123456789`
-   - Telegram: `https://t.me/channel/123`
-3. Select download mode (default, single, or group)
-4. Click "Add to Queue"
-5. Watch the download progress in the list below
+1. Open http://localhost:9091
+2. Add a URL, for example:
+   - X/Twitter: `https://x.com/<user>/status/<id>`
+   - Telegram: `https://t.me/<channel>/<id>`
+3. Watch it move from queued to completed. Files land in
+   `~/Downloads/x-download/completed/`.
 
 ### Using the CLI
 
 ```bash
-# Add a download
-./bin/x-extract-cli add "https://x.com/username/status/123456789"
-
-# List downloads
-./bin/x-extract-cli list
-
-# View statistics
-./bin/x-extract-cli stats
-
-# Get download details
-./bin/x-extract-cli get <download-id>
+x-extract-cli add "https://x.com/<user>/status/<id>"
+x-extract-cli list
+x-extract-cli stats
+x-extract-cli get <download-id>
+x-extract-cli logs <download-id>
 ```
 
 ### Using the API
 
 ```bash
-# Add a download
-curl -X POST http://localhost:8080/api/v1/downloads \
+curl -X POST http://localhost:9091/api/v1/downloads \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://x.com/username/status/123456789"}'
+  -d '{"url": "https://x.com/<user>/status/<id>"}'
 
-# List downloads
-curl http://localhost:8080/api/v1/downloads
-
-# Get statistics
-curl http://localhost:8080/api/v1/downloads/stats
+curl http://localhost:9091/api/v1/downloads
+curl http://localhost:9091/api/v1/downloads/stats
 ```
 
 ## Verify Everything Works
 
-### 1. Check Server Health
-
 ```bash
-curl http://localhost:8080/health
+x-extract-cli server health
+x-extract-cli tools status
+x-extract-cli stats
 ```
 
-Expected response:
+Or check health directly:
+
+```bash
+curl http://localhost:9091/health
+```
+
 ```json
 {
   "status": "ok",
@@ -217,104 +169,45 @@ Expected response:
 }
 ```
 
-### 2. Check Statistics
-
-```bash
-./bin/x-extract-cli stats
-```
-
-Expected output:
-```
-Download Statistics:
-  Total:      0
-  Queued:     0
-  Processing: 0
-  Completed:  0
-  Failed:     0
-  Cancelled:  0
-```
-
-### 3. Test a Download
-
-```bash
-# Add a test download
-./bin/x-extract-cli add "https://x.com/test/status/123" --mode single
-
-# Check status
-./bin/x-extract-cli list
-```
-
 ## Common Issues
 
 ### Port Already in Use
 
-```bash
-# Change port in config
+Change the port in `~/.config/x-extract-go/config.yaml` (the CLI reads the
+same file, so it follows):
+
+```yaml
 server:
-  port: 8081
+  port: 9092
 ```
 
-### yt-dlp Not Found
+### Tool Not Found or Outdated
 
 ```bash
-# Install yt-dlp
-pip install yt-dlp
-
-# Or specify path in config
-twitter:
-  ytdlp_binary: /path/to/yt-dlp
+x-extract-cli tools status
+x-extract-cli tools install yt-dlp
+x-extract-cli tools update gallery-dl
 ```
 
-### Database Locked
+### Server Stops on Its Own
 
-```bash
-# Ensure no other instance is running
-pkill x-extract-server
+That is the auto-exit: the server exits after `queue.empty_wait_time` with an
+empty queue. Set `queue.auto_exit_on_empty: false`, start it with `-no-exit`,
+or install the LaunchAgent.
 
-# Remove lock files
-rm ~/Downloads/x-download/queue.db-shm
-rm ~/Downloads/x-download/queue.db-wal
-```
+For more, see the [Troubleshooting Guide](TROUBLESHOOTING.md).
 
 ## Next Steps
 
-- Read the [full documentation](../README.md)
+- Read the [README](../README.md) for an overview of all features
 - Follow the [Deployment and Upgrade Guide](DEPLOYMENT.md)
+- Set up the [Telegram bot](TELEGRAM_BOT.md) for remote control
 - Check the [API documentation](API.md)
-- Review [troubleshooting guide](TROUBLESHOOTING.md)
-- Explore [configuration options](../configs/config.yaml)
 
 ## Development
 
-### Run Tests
-
 ```bash
-# Unit tests
-make test
-
-# Integration tests
-go test -tags=integration ./test/integration/...
-
-# Coverage report
-make test-coverage
-open coverage.html
+make test    # all tests, with race detection and coverage
+make lint    # go vet and gofmt check
+make help    # list all make targets
 ```
-
-### Build for Production
-
-```bash
-# Build release binaries
-make release
-
-# Binaries will be in bin/ for multiple platforms
-```
-
-## Getting Help
-
-- Check [Troubleshooting Guide](TROUBLESHOOTING.md)
-- Review [GitHub Issues](https://github.com/yourusername/x-extract-go/issues)
-- Read [API Documentation](API.md)
-
----
-
-**Congratulations!** 🎉 You now have X-Extract Go running!

@@ -8,36 +8,39 @@
 
 ### Core Commands
 ```bash
-make build              # Build server + CLI + Next.js dashboard
-make build-dashboard    # Build Next.js dashboard only
-make run-server         # Build and run server
-make run-cli           # Build and run CLI
-make test              # Run all tests with race detection and coverage
+make build              # Build server + CLI into ./bin (rebuilds the dashboard if its sources changed)
+make build-dashboard    # Build the Next.js dashboard only (cd web-dashboard && bun run build)
+make test               # Run all Go tests with race detection and coverage (coverage.txt)
+make help               # List every target
 ```
+
+`make deploy` copies the binaries to `~/.local/bin`; `make dev`, `make kill`, `make install-service`, `make uninstall-service` and `make restart-service` act on the user's running server and LaunchAgent. Don't run those unless asked.
 
 ### Single Test
 ```bash
-# Run specific test file
+# Run one package
 go test -v ./internal/domain/
 
-# Run specific test function
+# Run one test function
 go test -v ./internal/domain/ -run TestDownload_MarkProcessing
 
-# Run tests in specific package with coverage
+# Run a package with coverage
 go test -v -cover ./api/handlers/
+
+# Hosted queue Worker (TypeScript, Bun)
+cd deployments/cloudflare && bun test
 ```
 
 ### Lint and Format
 ```bash
-make lint              # Run go vet and check formatting
-make fmt               # Format all Go code
-make clean             # Clean build artifacts
+make lint              # go vet and gofmt check
+make fmt               # gofmt -w .
+make clean             # Remove bin/, dist/, coverage and stray .log/.db files
 ```
 
 ### Dependencies
 ```bash
-make deps              # Download and tidy Go modules
-make install-tools    # Install dev tools (golangci-lint)
+make deps              # go mod download && go mod tidy
 ```
 
 ---
@@ -45,9 +48,8 @@ make install-tools    # Install dev tools (golangci-lint)
 ## Code Style Guidelines
 
 ### Imports
-- Use grouped imports with standard library first, then third-party
-- Separate with blank line between groups
-- Alphabetical within groups
+- Standard library first, then third-party, then this module (`github.com/yourusername/x-extract-go/...`)
+- Separate groups with a blank line; `gofmt` keeps each group sorted
 ```go
 import (
     "context"
@@ -63,18 +65,17 @@ import (
 ```
 
 ### Naming Conventions
-- **Packages**: lowercase, short, descriptive (`api`, `domain`, `infra`)
-- **Interfaces**: noun + er suffix (`Downloader`, `Repository`)
+- **Packages**: lowercase, short, descriptive (`api`, `domain`, `infrastructure`, `source`, `sink`)
+- **Interfaces**: name the role (`source.Source`, `sink.Sink`, `domain.DownloadRepository`)
 - **Structs**: PascalCase, clear domain meaning (`Download`, `QueueManager`)
 - **Variables/Fields**: camelCase, avoid abbreviations
-- **Constants**: SCREAMING_Snake_Case for values, camelCase for function-scoped
-- **Error variables**: `Err` prefix (`ErrNotFound`)
-- **Config structs**: `Config` suffix per domain
+- **Constants**: Go MixedCaps (`StatusQueued`, `botPageSize`), not SCREAMING_CASE
+- **Error variables**: `Err` prefix (`ErrNotFound`, `ErrNotClaimed`)
+- **Config structs**: `Config` suffix per section (`RemoteConfig`, `RelayConfig`)
 
 ### Error Handling
-- Return errors to caller; avoid logging at low levels
-- Use `fmt.Errorf` with context: `fmt.Errorf("failed to %s: %w", action, err)`
-- Wrap errors with `%w` for wrapping
+- Return errors to the caller; avoid logging at low levels
+- Wrap with context and `%w`: `fmt.Errorf("create download: %w", err)`
 - Check errors immediately with early return
 ```go
 if err != nil {
@@ -83,9 +84,7 @@ if err != nil {
 ```
 
 ### Types and Constants
-- Use typed constants for status/enum values
-- Define constants in domain package
-- String constants for user-facing values
+- Use typed constants for status/enum values, defined in `internal/domain`
 ```go
 type DownloadStatus string
 
@@ -94,41 +93,41 @@ const (
     StatusProcessing DownloadStatus = "processing"
     StatusCompleted  DownloadStatus = "completed"
     StatusFailed     DownloadStatus = "failed"
+    StatusCancelled  DownloadStatus = "cancelled"
 )
 ```
 
 ### GORM Models
-- JSON tags: `json:"field_name"` (camelCase)
+- JSON tags are snake_case: `json:"error_message,omitempty"`, `json:"created_at"`
 - GORM tags: `gorm:"primaryKey"` for IDs, `gorm:"not null;index"` for constraints
-- Use pointer types for nullable fields (`*time.Time`)
-- JSON omitempty for optional fields
+- Pointer types for nullable fields (`*time.Time`), `omitempty` for optional ones
+- Internal fields use `json:"-"` (e.g. `Download.ClaimID`)
 
 ### Configuration
-- Use viper with `mapstructure` tags
-- XDG-based config: `~/.config/x-extract-go/config.yaml` (system), `$base_dir/config/config.yaml` (user override)
-- Config loading via `app.LoadConfig()` with 3-level cascade (defaults → system → user override)
-- Path expansion via `$HOME` and `~` in config values
-- Dynamic subdirectory paths computed from BaseDir
+- `domain.Config` sections use viper `mapstructure` tags; `domain.DefaultConfig()` is the only place defaults live
+- `app.LoadConfig()` layers, later wins: defaults → `~/.config/x-extract-go/config.yaml` (honours `$XDG_CONFIG_HOME`; generated with comments if missing) → `$base_dir/config/config.yaml` (optional override) → `XEXTRACT_*` environment variables (`XEXTRACT_RELAY_WORKER_TOKEN` sets `relay.worker_token`)
+- `$VAR`, `$HOME` and `~` are expanded in path settings; empty paths follow `download.base_dir` (default `~/Downloads/x-download`, with `completed/`, `incoming/`, `cookies/`, `logs/`, `config/`)
+- A new key goes in the struct, `DefaultConfig()`, the generated template in `internal/app/config_loader.go` and `configs/config.yaml`; checks go in `validateConfig`
 
 ### Logging
-- Use `pkg/logger/MultiLogger` for topic-based structured logging (always enabled)
-- Log categories: `app` (JSON, configured level), `queue` (JSON), `error` (JSON, errors only), `download` (raw text), `stderr` (raw text)
-- Date-based files: `{category}-YYYYMMDD.log` in `$base_dir/logs/`
+- Use `pkg/logger.MultiLogger`; files are always written, as `{category}-YYYYMMDD.log` in `$base_dir/logs/` (or `download.logs_dir`)
+- Categories, all JSON: `app` (configured level; errors are also copied to `error`), `queue` (queue lifecycle events), `error` (errors only)
+- Each task's tool output goes to its own `dl-<task id>.log`, written by `source.Run`
 - Loggers are standard `*slog.Logger`s: `multiLog.App()` for general messages, `LogQueueEvent`/`LogAppError` for the queue and error logs. Pass attributes as `slog.String(...)`, errors as `slog.Any("error", err)`; tests use `logger.Nop()`
 - Keep to Go 1.21 APIs (CI builds with 1.21), e.g. no `slog.DiscardHandler` or `for range n`
-- Request context logging via middleware
+- `middleware.Logger` logs each request, with bot tokens and `token` query values redacted
 
 ### HTTP Handlers (Gin)
-- Return JSON responses: `c.JSON(http.StatusOK, gin.H{"key": "value"}))`
+- Return JSON: `c.JSON(http.StatusOK, gin.H{"key": "value"})`; errors as `gin.H{"error": "message"}` with a fitting status
 - Use `c.Param("id")` for path params, `c.Query("q")` for query params
 - Bind and validate request bodies early
-- Centralized error handling via middleware
+- Middleware only recovers panics (`Recovery`), logs requests, applies CORS and, on `/api/v1`, `RemoteAuth`; each handler writes its own error responses
 
 ### Web Dashboard (Next.js)
-- Located in `web-dashboard/`
-- Static export with `bun run build`
-- Embedded via `embed.go` in Go binary
-- API calls to `/api/v1/*` endpoints
+- Located in `web-dashboard/` (Bun)
+- Static export (`output: "export"`) to `web-dashboard/build`, built by `bun run build` / `make build-dashboard`
+- Embedded via `web-dashboard/embed.go` (`go:embed all:build`) in the server binary
+- Calls `/api/v1/*` and follows `GET /api/v1/events`
 
 ### Browser Extension and Tampermonkey
 - When modifying any Tampermonkey userscript under `tampermonkey/*.js`, always bump the script's `// @version` metadata in the same change.
@@ -140,17 +139,19 @@ const (
 
 ```
 x-extract-go/
-├── api/                    # HTTP handlers, router, middleware
-│   ├── router.go          # Routes + embedded dashboard
-│   └── handlers/          # download, file, catalog, log handlers
+├── api/
+│   ├── router.go          # Routes, Apple Shortcuts endpoint, embedded dashboard
+│   ├── handlers/          # download, file, catalog, thumbnail, events, log, health, Telegram Shortcut
+│   └── middleware/        # RemoteAuth, CORS, request logger, recovery
 ├── cmd/
-│   ├── server/main.go     # Server entrypoint (daemon mode)
-│   └── cli/               # CLI commands (auto-starts server)
+│   ├── server/main.go     # Server entrypoint (forks a daemon unless -server-mode; -no-exit)
+│   └── cli/               # Thin API client (auto-starts server), plus local tools and eagle-rename
 ├── configs/               # Reference config.yaml
-├── deployments/cloudflare/ # Hosted queue control plane (Cloudflare Worker)
+├── deployments/cloudflare/ # Hosted queue control plane (Cloudflare Worker + D1)
+├── docs/                  # User docs (API, quickstart, Telegram bot, relay, ...)
 ├── internal/
-│   ├── app/               # Services (QueueManager.Submit, DownloadManager, ConfigLoader); sources.go registers platforms
-│   ├── domain/            # Models, config, repository interfaces, telegram models
+│   ├── app/               # Services (QueueManager.Submit, DownloadManager, Relay, Telegram bot, config loader); sources.go registers platforms
+│   ├── domain/            # Models, config, repository interfaces, catalog and telegram models
 │   ├── source/            # Platform plugin contract (Source, Registry, Run) and shared file/exec helpers
 │   │   ├── x/             # X/Twitter posts via yt-dlp (photo-only posts fall back to gallery-dl)
 │   │   ├── telegram/      # Telegram messages via tdl, with caption cache
@@ -158,8 +159,10 @@ x-extract-go/
 │   │   └── gallery/       # gallery-dl: catch-all, X timelines, and Instagram (gallery.ForSites)
 │   ├── sink/              # Delivery plugin contract (Sink); Eagle import is one, added in cmd/server
 │   ├── events/            # Event bus: the repository publishes every committed task change
-│   └── infrastructure/    # SQLite repo, Eagle client, notifications, binmanager, import log
+│   └── infrastructure/    # SQLite repo and catalog, notifications, import log; eagle/ (Web API v2 client), binmanager/
 ├── pkg/logger/            # MultiLogger (slog, daily files), LogReader
+├── launchd/, scripts/     # macOS LaunchAgent plist and its install script
+├── chrome-extension/, tampermonkey/ # Browser clients that queue links
 └── web-dashboard/         # Next.js frontend (embedded via go:embed)
 ```
 
@@ -168,16 +171,16 @@ x-extract-go/
 ## Key Patterns
 
 1. **Runner loops**: `QueueManager.Start` runs one loop per registered platform (`runner.go`). Each loop claims the platform's next queued task with `repo.Claim` (atomic queued → processing with a claim ID) and runs it, so a platform runs one task at a time while platforms run in parallel. A queued-task event wakes the loops; `queue.check_interval` is only the fallback
-2. **Queue persistence**: SQLite with GORM for download queue (downloads, telegram_channels, telegram_message_cache)
-3. **XDG config cascade**: `~/.config/x-extract-go/config.yaml` → `$base_dir/config/config.yaml` (user override)
-4. **Multi-logger**: Topic-based logs always enabled in `$base_dir/logs/{topic}-YYYYMMDD.log`
+2. **Queue persistence**: SQLite with GORM (`queue.database_path`, default `~/.config/x-extract-go/queue.db`): `downloads`, `telegram_channels`, `telegram_message_cache`, `telegram_panels`, and the catalog projections `catalog_tasks`, `file_records`, `file_destinations`
+3. **Config cascade**: defaults → `~/.config/x-extract-go/config.yaml` → `$base_dir/config/config.yaml` → `XEXTRACT_*` environment variables
+4. **Multi-logger**: `app`, `queue` and `error` logs always written to `$base_dir/logs/{category}-YYYYMMDD.log`; per-task tool output in `dl-<task id>.log`
 5. **Embedded dashboard**: Next.js static export embedded via `go:embed`
-6. **Daemon mode**: Server forks to background with `-server-mode` flag; CLI auto-starts server
-7. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login) and `eagle-rename` (Eagle library maintenance) run locally
-8. **Auto-exit**: Server exits when queue empty for `empty_wait_time` (default 30s)
+6. **Daemon mode**: `x-extract-server` forks itself into the background with `-server-mode`; the CLI auto-starts it (unless `--no-auto-start`). The LaunchAgent runs `-server-mode -no-exit`
+7. **Thin CLI**: `cmd/cli` only talks to the server API (`client.go`); it never opens the database. Jobs that write tasks or Eagle (`eagle-import`, `regenerate-metadata`) are server endpoints. Only `tools` (binaries, tdl login), `eagle-rename` (Eagle library maintenance) and `server` (process and LaunchAgent control) run locally
+8. **Auto-exit**: with `queue.auto_exit_on_empty` (default true) the server exits once the queue has been empty for `queue.empty_wait_time` (default 30s). `-no-exit` and `relay.enabled` turn it off; the Telegram bot does not
 9. **Cancellation**: `CancelDownload` kills the running tool through the task's context, and every write a run makes goes through `repo.SaveClaimed`, which only succeeds while the task is still processing under that run's claim. A task cancelled, retried or reset meanwhile keeps the user's state and the run stops
 10. **Shutdown and orphaned recovery**: Shutdown kills running downloads and puts them back to "queued" (through `SaveClaimed`, so a task the user changed meanwhile is left alone). On startup, any download still "processing" (after a crash) is reset to "queued"
-11. **One way in**: API, CLI, Telegram bot and Apple Shortcuts all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
+11. **One way in**: API, CLI, Telegram bot, Apple Shortcuts and the relay all queue links through `QueueManager.Submit`, which routes with the source registry and deduplicates
 12. **Platform plugins**: each platform is a `source.Source`; `source.Run` owns staging, the per-task log, moving files into `completed/`, `.info.json` sidecars and the task metadata
 13. **Delivery plugins**: each destination is a `sink.Sink`. `DownloadManager` hands every completed task to its sinks in order, in the background; a failing sink is logged and never fails the download. Eagle auto-import is the `EagleImporter` sink, added only when `eagle.auto_import` is on
 14. **Events, not polling**: the SQLite repository publishes an `events.Event` after every committed task write, holding its write lock so events arrive in commit order. The dashboard follows `GET /api/v1/events` (polling only while that stream is down), the Telegram panel re-renders on events, and desktop notifications subscribe to status transitions

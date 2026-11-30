@@ -2,329 +2,194 @@
 
 ## Overview
 
-X-Extract Go is a complete rewrite of the legacy bash script-based download manager, built with modern Go practices and architecture. This document provides a comprehensive overview of the project structure, components, and implementation details.
-
-## Project Status
-
-✅ **Complete** - All core functionality implemented and tested
+X-Extract Go is a Go rewrite of the legacy bash script-based download manager.
+This document summarizes the architecture and the main components. For setup
+and usage see the [README](../README.md); for conventions and extension points
+see [AGENTS.md](../AGENTS.md).
 
 ## Architecture
 
 ### High-Level Design
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Client Layer                            │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐                  │
-│  │   CLI    │  │  Web UI  │  │ REST API │                  │
-│  └──────────┘  └──────────┘  └──────────┘                  │
-└─────────────────────────────────────────────────────────────┘
-                           │
-┌─────────────────────────────────────────────────────────────┐
-│                   Application Layer                          │
-│  ┌──────────────┐  ┌─────────────┐  ┌──────────────┐       │
-│  │Queue Manager │  │Download Mgr │  │Config Manager│       │
-│  └──────────────┘  └─────────────┘  └──────────────┘       │
-└─────────────────────────────────────────────────────────────┘
-                           │
-┌─────────────────────────────────────────────────────────────┐
-│                  Infrastructure Layer                        │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐   │
-│  │ yt-dlp   │  │   tdl    │  │ SQLite   │  │  Logger  │   │
-│  │(Twitter) │  │(Telegram)│  │  (Queue) │  │          │   │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘   │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│ Clients: dashboard · CLI · REST API · Telegram bot · Shortcuts   │
+│          · browser extension · hosted queue relay                │
+└──────────────────────────────────────────────────────────────────┘
+                               │  QueueManager.Submit
+┌──────────────────────────────────────────────────────────────────┐
+│ App: QueueManager (one runner loop per platform)                 │
+│      DownloadManager → sinks (Eagle import)                      │
+│      event bus → dashboard SSE, Telegram panel, notifications    │
+└──────────────────────────────────────────────────────────────────┘
+                               │
+┌──────────────────────────────────────────────────────────────────┐
+│ Sources: x (yt-dlp) · telegram (tdl) · threads (HTTP)            │
+│          · instagram / catch-all (gallery-dl)                    │
+│ Infrastructure: SQLite (GORM) · Eagle client · tool manager      │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### Package Structure
 
 ```
 x-extract-go/
-├── cmd/                    # Application entry points
-│   ├── server/            # HTTP server (main application)
-│   └── cli/               # CLI tool for queue management
-├── internal/              # Private application code
-│   ├── domain/           # Domain models and business logic
-│   │   ├── download.go   # Download entity and operations
-│   │   ├── config.go     # Configuration models
-│   │   └── interfaces.go # Repository and service interfaces
-│   ├── app/              # Application services
-│   │   ├── download_service.go  # Download orchestration
-│   │   └── queue_manager.go     # Queue processing
-│   └── infrastructure/   # External integrations
-│       ├── downloaders/  # Platform-specific downloaders
-│       │   ├── twitter.go
-│       │   └── telegram.go
-│       ├── persistence/  # Database layer
-│       │   └── sqlite.go
-│       └── notifier/     # Notification system
-│           └── macos.go
-├── api/                   # HTTP API layer
-│   ├── handlers/         # HTTP request handlers
-│   │   ├── download.go
-│   │   └── health.go
-│   ├── middleware/       # HTTP middleware
-│   │   ├── logging.go
-│   │   └── cors.go
-│   └── router.go         # Route definitions
-├── pkg/                   # Public libraries
-│   ├── logger/           # Structured logging
-│   └── validator/        # Input validation
-├── web/                   # Web interface
-│   ├── static/           # CSS, JS assets
-│   │   ├── css/style.css
-│   │   └── js/app.js
-│   └── templates/        # HTML templates
-│       └── index.html
-├── configs/               # Configuration files
-│   └── config.yaml       # Default configuration
-├── deployments/           # Deployment configurations
-│   └── cloudflare/       # Hosted queue (Cloudflare Worker)
-├── test/                  # Tests
-│   ├── integration/      # Integration tests
-│   └── fixtures/         # Test data
-└── docs/                  # Documentation
-    ├── API.md
-    ├── TROUBLESHOOTING.md
-    └── PROJECT_SUMMARY.md
+├── api/                   # Gin router, handlers, middleware (auth, CORS, logging, recovery)
+├── cmd/
+│   ├── server/            # Server entry point; forks into the background
+│   └── cli/               # Cobra CLI, a client of the server API
+├── internal/
+│   ├── app/               # QueueManager, runner loops, DownloadManager, config loader,
+│   │                      # Eagle importer, Telegram bot, relay, source registration
+│   ├── domain/            # Models, config, repository interfaces
+│   ├── source/            # Platform plugin contract and shared helpers
+│   │   ├── x/             # X/Twitter via yt-dlp
+│   │   ├── telegram/      # Telegram via tdl, with caption cache
+│   │   ├── threads/       # Threads via plain HTTP
+│   │   └── gallery/       # gallery-dl: catch-all, X timelines, Instagram
+│   ├── sink/              # Delivery plugin contract
+│   ├── events/            # Event bus for committed task changes
+│   └── infrastructure/    # SQLite repository, Eagle client, binmanager,
+│                          # notifications, import log
+├── pkg/logger/            # slog MultiLogger (daily files), LogReader
+├── web-dashboard/         # Next.js dashboard, embedded via go:embed
+├── configs/               # Reference config.yaml
+├── launchd/, scripts/     # macOS LaunchAgent template and installer
+├── chrome-extension/      # Download button for X, Instagram and Threads
+├── tampermonkey/          # Userscripts that enrich Eagle captures
+├── deployments/cloudflare/  # Hosted queue (Cloudflare Worker), see RELAY.md
+└── docs/
 ```
 
 ## Core Components
 
 ### 1. Domain Layer (`internal/domain/`)
 
-**Purpose**: Define business entities and rules
-
-**Key Files**:
-- `download.go`: Download entity with state management
-- `config.go`: Configuration models with validation
-- `interfaces.go`: Repository and service contracts
-
-**Key Concepts**:
-- Platform detection (X/Twitter, Telegram)
-- Download modes (default, single, group)
-- Status lifecycle (queued → processing → completed/failed)
-- Retry logic with exponential backoff
+- `Download` (the task): platform, mode (default, single, group), status
+  lifecycle queued → processing → completed / failed / cancelled
+- Configuration structs and defaults (`DefaultConfig` is the only place
+  defaults live)
+- Repository interfaces; Telegram channel, message cache and panel models;
+  catalog records for files and their destinations
 
 ### 2. Application Layer (`internal/app/`)
 
-**Purpose**: Orchestrate business logic
+- **QueueManager**: the one way in. API, CLI, Telegram bot, Shortcuts and the
+  relay all call `Submit`, which routes the link to a source and deduplicates.
+  `Start` runs one runner loop per platform: each claims its platform's next
+  queued task atomically and runs it, so a platform runs one task at a time
+  while platforms run in parallel. Task events wake the loops;
+  `queue.check_interval` is a fallback. The server exits after
+  `queue.empty_wait_time` with an empty queue unless auto-exit is off.
+- **DownloadManager**: runs a task through its source, retrying up to
+  `download.max_retries` times with `download.retry_delay` between attempts,
+  then hands the completed task to its sinks in the background.
+- **Cancellation and recovery**: cancelling kills the running tool; every
+  write a run makes is conditional on it still owning the task. Shutdown
+  requeues running tasks, and tasks left processing after a crash are requeued
+  on startup.
+- **EagleImporter**: the Eagle sink (when `eagle.auto_import` is on) and the
+  backfill behind `x-extract-cli eagle-import`.
+- **Telegram bot** and **relay**: remote control through outbound polling only.
 
-**Key Services**:
-- `DownloadService`: Manages download lifecycle
-- `QueueManager`: Processes download queue with concurrency control
+### 3. Sources and Sinks (`internal/source/`, `internal/sink/`)
 
-**Features**:
-- Automatic queue processing
-- Concurrent download limits
-- Retry management
-- Status tracking
+Each platform is a `source.Source`; `source.Run` handles staging in
+`incoming/`, the per-task log, moving files to `completed/`, `.info.json`
+sidecars and task metadata. Each destination is a `sink.Sink`; a failing sink
+is logged and never fails the download.
 
-### 3. Infrastructure Layer (`internal/infrastructure/`)
+### 4. Infrastructure (`internal/infrastructure/`)
 
-**Purpose**: Integrate with external systems
+- SQLite repository (GORM, auto-migrated). It publishes an event after every
+  committed task write, in commit order.
+- Eagle Web API v2 client
+- binmanager: finds or installs yt-dlp, tdl and gallery-dl
+- Desktop notifications (osascript, notify-send) driven by status events
 
-**Components**:
-- **Downloaders**: Platform-specific download implementations
-  - `TwitterDownloader`: Uses yt-dlp for X/Twitter
-  - `TelegramDownloader`: Uses tdl for Telegram
-- **Persistence**: SQLite-based queue storage
-- **Notifier**: macOS notification support
+### 5. API Layer (`api/`)
 
-### 4. API Layer (`api/`)
+Gin router with `/health`, `/ready`, `/api/v1/downloads/...`,
+`/api/v1/catalog/...`, `/api/v1/logs/...`, `/api/v1/events` (server-sent
+events), the Eagle import and caption maintenance endpoints, the Shortcuts
+`sendMessage` endpoint, and the embedded dashboard. See [API.md](API.md).
 
-**Purpose**: HTTP interface for clients
+### 6. Web Dashboard (`web-dashboard/`)
 
-**Endpoints**:
-- `POST /api/v1/downloads` - Add download
-- `GET /api/v1/downloads` - List downloads
-- `GET /api/v1/downloads/:id` - Get download details
-- `GET /api/v1/downloads/stats` - Get statistics
-- `POST /api/v1/downloads/:id/cancel` - Cancel download
-- `POST /api/v1/downloads/:id/retry` - Retry download
-- `GET /health` - Health check
-- `GET /ready` - Readiness check
+Next.js static export embedded in the server binary: statistics, a task list
+with filters, task details, files and logs, and add/cancel/retry/delete. It
+follows the event stream and polls only while the stream is down.
 
-### 5. Web Interface (`web/`)
+### 7. CLI (`cmd/cli/`)
 
-**Purpose**: User-friendly web UI
+A thin client: `add`, `list`, `get`, `stats`, `logs`, `cancel`, `retry`,
+`eagle-import` and `regenerate-metadata` call the server API, starting the
+server if needed. `server` controls the server process or LaunchAgent;
+`tools` and `eagle-rename` run locally. The CLI never opens the database.
 
-**Features**:
-- Real-time statistics dashboard
-- Download queue management
-- Status filtering
-- Auto-refresh every 5 seconds
-- Responsive design
+## Configuration
 
-### 6. CLI Tool (`cmd/cli/`)
-
-**Purpose**: Command-line interface
-
-**Commands**:
-- `add` - Add download to queue
-- `list` - List downloads
-- `get` - Get download details
-- `stats` - View statistics
-- `cancel` - Cancel download
-- `retry` - Retry failed download
-
-## Key Features
-
-### 1. Queue Management
-- SQLite-based persistent queue
-- Priority support
-- Concurrent processing with limits
-- Auto-start/stop capability
-
-### 2. Download Processing
-- Platform auto-detection
-- Multiple download modes
-- Retry logic with configurable limits
-- Error handling and recovery
-
-### 3. Configuration
-- YAML-based configuration
-- Environment variable overrides
-- Sensible defaults
-- Backward compatibility with bash scripts
-
-### 4. Monitoring
-- Real-time statistics
-- Structured logging (JSON/console)
-- Health checks
-- Download status tracking
-
-### 5. Notifications
-- macOS notification support
-- Configurable notification methods
-- Download completion alerts
+Defaults, then `~/.config/x-extract-go/config.yaml` (created on first run),
+then `$base_dir/config/config.yaml`, then `XEXTRACT_*` environment variables.
+The server listens on `localhost:9091` by default. See the
+[README](../README.md#configuration) and `configs/config.yaml`.
 
 ## Technology Stack
 
-- **Language**: Go 1.21+
-- **Database**: SQLite3 with GORM
+- **Language**: Go 1.21
+- **Database**: SQLite with GORM
 - **Web Framework**: Gin
 - **CLI Framework**: Cobra
 - **Configuration**: Viper (YAML)
-- **Logging**: Zap (structured logging)
-- **External Tools**: yt-dlp, tdl
-- **Testing**: testify
+- **Logging**: `log/slog`
+- **Dashboard**: Next.js, built with Bun
+- **External Tools**: yt-dlp, tdl, gallery-dl
+- **Testing**: Go `testing` with testify
 
 ## Testing
 
-### Unit Tests
-- Domain models: `internal/domain/*_test.go`
-- Application services: `internal/app/*_test.go`
-- Coverage target: >80%
+Unit tests sit next to the code (`*_test.go`) in every package.
 
-### Integration Tests
-- API tests: `test/integration/api_test.go`
-- Download workflow tests: `test/integration/download_test.go`
-- Build tag: `// +build integration`
-
-### Running Tests
 ```bash
-# Unit tests
-make test
-
-# Integration tests
-go test -tags=integration ./test/integration/...
-
-# Coverage report
-make test-coverage
+make test                                  # all packages, -race, coverage.txt
+go test -v ./internal/app/ -run TestName   # one test
 ```
 
 ## Deployment
 
-### Local Development
 ```bash
-make build
-make run-server
+make build       # dashboard + bin/x-extract-server, bin/x-extract-cli
+make deploy      # copy binaries to ~/.local/bin
 ```
 
-### Always-on (macOS)
-- `make install-service` installs a LaunchAgent; `make dev` rebuilds and restarts it
-- Configure via the YAML config or `XEXTRACT_*` environment variables
+On macOS, `make install-service` installs a LaunchAgent and `make dev`
+rebuilds and restarts it. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Migration from Bash Scripts
 
-### Compatibility
-- Same download directory structure
-- Compatible metadata format (.info.json)
-- Same external tool dependencies
-- Configuration mapping from bash to YAML
-
-### Migration Steps
-1. Stop bash script processor
-2. Install Go application
-3. Copy configuration
-4. Start Go server
-5. Verify downloads processing
-
-## Future Enhancements
-
-### Planned Features
-- [ ] Webhook support for notifications
-- [ ] Rate limiting
-- [ ] Authentication/authorization
-- [ ] Download scheduling
-- [ ] Bandwidth throttling
-- [ ] Multi-user support
-- [ ] Download history cleanup
-- [ ] Metrics export (Prometheus)
-
-### Potential Improvements
-- GraphQL API
-- WebSocket for real-time updates
-- Download progress tracking
-- Thumbnail generation
-- Search and filtering
-- Batch operations
-- Download presets
-
-## Performance Characteristics
-
-- **Startup Time**: <1 second
-- **Memory Usage**: ~20-50 MB (idle)
-- **Concurrent Downloads**: Configurable (default: 1)
-- **Queue Processing**: ~100ms per item check
-- **API Response Time**: <10ms (typical)
+- Same download directory layout (`completed/`, `incoming/`, `cookies/`)
+- Same `.info.json` metadata sidecars
+- Same external tools
+- `x-extract-cli eagle-import` also picks up task-less files in `completed/`
+  that the old folder-based importer would have imported
 
 ## Security Considerations
 
-- No authentication (local use only)
-- File path validation
-- Input sanitization
-- SQL injection prevention (parameterized queries)
-- CORS middleware for web API
+- Binds to `localhost` by default. Binding to any other address requires
+  `remote.auth_token`, which then protects `/api/v1`.
+- The Telegram bot only accepts chats in `telegram_allowed_chat_ids` or
+  `telegram_chat_id`.
+- Remote access (bot, relay) uses outbound connections only.
+- CORS origins are configurable with `remote.allowed_origins`.
 
 ## Maintenance
 
-### Logging
-- Structured JSON logging
-- Configurable log levels
-- Log rotation recommended
-
-### Database
-- SQLite with WAL mode
-- Automatic migrations
-- Periodic cleanup recommended
-
-### Updates
-- Go module updates: `go get -u ./...`
-- External tool updates: yt-dlp, tdl
-
-## Contributing
-
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for development guidelines.
+- **Logs**: daily files under `$base_dir/logs/` (`app-`, `queue-`, `error-`,
+  `import-YYYYMMDD.log`) plus a `dl-<task id>.log` per task
+- **Database**: `~/.config/x-extract-go/queue.db`, migrated automatically
+- **Tools**: `x-extract-cli tools status` / `tools update`
+- **Go modules**: `make deps`
 
 ## License
 
 MIT License - See [LICENSE](../LICENSE) for details.
-
----
-
-**Project Completed**: 2024-01-14
-**Version**: 1.0.0
-**Status**: Production Ready
-

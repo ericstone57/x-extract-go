@@ -10,10 +10,11 @@ What's here:
 | `schema.sql` | The database table, applied once with `wrangler d1 execute` |
 | `wrangler.toml` | Worker name, D1 binding |
 | `test/index.test.ts` | Tests, run with `bun test` (no Cloudflare account needed) |
+| `package.json`, `tsconfig.json` | Scripts (`test`, `typecheck`, `deploy`) and TypeScript settings |
 
 ## Deploy, step by step
 
-You need a free Cloudflare account and Node.js (for `npx`). Run every command from this folder:
+You need a free Cloudflare account and Node.js (for `npx`, which fetches `wrangler`; it is not a dependency of this folder). Run every command from this folder:
 
 ```bash
 cd deployments/cloudflare
@@ -74,7 +75,7 @@ cd deployments/cloudflare
      worker_name: "mac"
    ```
 
-   Restart the server. See `docs/RELAY.md` for the other relay settings.
+   Instead of writing the token into the file, you can set `XEXTRACT_RELAY_WORKER_TOKEN` in the server's environment. Restart the server. See `docs/RELAY.md` for the other relay settings.
 
 To update later, pull the repo and run `npx wrangler deploy` again.
 
@@ -126,7 +127,8 @@ A task you claim by hand stays yours until its lease runs out, then the Mac pick
 
 ```bash
 bun test                       # API tests against an in-memory SQLite stand-in for D1
-npx wrangler dev               # run locally; put CLIENT_TOKEN=… and WORKER_TOKEN=… in .dev.vars
+bun install && bun run typecheck   # tsc --noEmit
+npx wrangler dev               # run locally; put CLIENT_TOKEN=… and WORKER_TOKEN=… in .dev.vars (git-ignored)
 npx wrangler d1 execute x-extract-queue --local --file schema.sql   # table for wrangler dev
 ```
 

@@ -1,107 +1,131 @@
 # X-Extract Go
 
-A modern, high-performance download manager for X/Twitter and Telegram media, built with Go. This application replaces the legacy bash script system with a robust, scalable solution featuring a REST API, web interface, and CLI.
+A download manager for X/Twitter, Telegram, Instagram, Threads and anything
+else gallery-dl supports, built with Go. One local server owns the download
+queue; a web dashboard, a CLI, a Telegram bot, Apple Shortcuts and a browser
+extension all queue links through it. It replaces the legacy bash script
+system.
 
 ## Features
 
-- 🚀 **High Performance**: Concurrent downloads with configurable limits
-- 🔄 **Queue Management**: Intelligent queue system with auto-start/stop
-- 🌐 **Web Interface**: Modern web UI for monitoring and management
-- 🔌 **REST API**: Full-featured API for programmatic access
-- 💻 **CLI Tool**: Command-line interface for power users
-- 🔔 **Notifications**: macOS notification support
-- 📊 **Statistics**: Real-time download statistics and monitoring
-- 🔁 **Retry Logic**: Automatic retry with exponential backoff
-- 📝 **Structured Logging**: JSON and console logging with levels
-- ⚙️ **Flexible Configuration**: YAML-based configuration with environment variable support
+- **Platform plugins**: X/Twitter posts via yt-dlp (photo-only posts fall back
+  to gallery-dl), Telegram messages via tdl, Threads posts over plain HTTP,
+  Instagram and X account timelines via gallery-dl, and gallery-dl as a
+  catch-all for other sites
+- **Persistent queue**: SQLite-backed; each platform runs one task at a time
+  while platforms run in parallel; links are deduplicated
+- **Web dashboard**: Next.js dashboard embedded in the server binary, updated
+  live from a server-sent event stream
+- **REST API** and a thin **CLI** that only talks to the server and starts it
+  when needed
+- **Eagle import**: optional automatic import of completed downloads into the
+  Eagle app, plus a backfill command
+- **Remote control**: Telegram bot (outbound polling, no open ports) and an
+  optional hosted queue relay
+- **Notifications**: desktop notifications (osascript on macOS, notify-send on
+  Linux) when downloads finish
+- **Managed tools**: yt-dlp, tdl and gallery-dl are installed automatically
+  when missing
+- **Logging**: `log/slog`, written to daily files under `$base_dir/logs/`
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Client Layer                            │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐                  │
-│  │   CLI    │  │  Web UI  │  │ REST API │                  │
-│  └──────────┘  └──────────┘  └──────────┘                  │
-└─────────────────────────────────────────────────────────────┘
-                           │
-┌─────────────────────────────────────────────────────────────┐
-│                   Application Layer                          │
-│  ┌──────────────┐  ┌─────────────┐  ┌──────────────┐       │
-│  │Queue Manager │  │Download Mgr │  │Config Manager│       │
-│  └──────────────┘  └─────────────┘  └──────────────┘       │
-└─────────────────────────────────────────────────────────────┘
-                           │
-┌─────────────────────────────────────────────────────────────┐
-│                  Infrastructure Layer                        │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐   │
-│  │ yt-dlp   │  │   tdl    │  │ SQLite   │  │  Logger  │   │
-│  │(Twitter) │  │(Telegram)│  │  (Queue) │  │          │   │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘   │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│ Clients: dashboard · CLI · REST API · Telegram bot · Shortcuts   │
+│          · browser extension · hosted queue relay                │
+└──────────────────────────────────────────────────────────────────┘
+                               │  QueueManager.Submit
+┌──────────────────────────────────────────────────────────────────┐
+│ App: QueueManager (one runner loop per platform)                 │
+│      DownloadManager → sinks (Eagle import)                      │
+│      event bus → dashboard SSE, Telegram panel, notifications    │
+└──────────────────────────────────────────────────────────────────┘
+                               │
+┌──────────────────────────────────────────────────────────────────┐
+│ Sources: x (yt-dlp) · telegram (tdl) · threads (HTTP)            │
+│          · instagram / catch-all (gallery-dl)                    │
+│ Infrastructure: SQLite (GORM) · Eagle client · tool manager      │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ## Quick Start
 
+See [docs/QUICKSTART.md](docs/QUICKSTART.md) for a step-by-step guide.
+
 ### Prerequisites
 
-- Go 1.21 or higher
-- yt-dlp (for X/Twitter downloads)
-- tdl (for Telegram downloads)
-- SQLite3
+- Go 1.21 or higher, with a C toolchain (the SQLite driver uses cgo; on macOS
+  the Xcode Command Line Tools)
+- [Bun](https://bun.sh) to build the dashboard
+- yt-dlp, tdl and gallery-dl: installed automatically into
+  `~/.config/x-extract-go/bin/` when not found in `PATH`
+  (`download.auto_install`)
 
 ### Installation
 
-#### From Source
-
 ```bash
-# Clone the repository
 git clone https://github.com/yourusername/x-extract-go.git
 cd x-extract-go
 
-# Download dependencies
-go mod download
+make deps    # download Go modules
+make build   # builds the dashboard and bin/x-extract-server, bin/x-extract-cli
 
-# Build
-make build
-
-# Run server
+# Start the server in the background (it forks and exits)
 ./bin/x-extract-server
 ```
 
+Many users symlink `x-extract` to `x-extract-cli`; the CLI's help calls itself
+`x-extract`.
+
 ### Configuration
 
-The default configuration file is at `configs/config.yaml`. The application uses an organized directory structure:
+Configuration is loaded in this order, later sources overriding earlier ones:
+
+1. Built-in defaults (`internal/domain/config.go`)
+2. `~/.config/x-extract-go/config.yaml` (or `$XDG_CONFIG_HOME/x-extract-go/`),
+   created with comments on first run
+3. `$base_dir/config/config.yaml`, if it exists
+4. `XEXTRACT_*` environment variables, e.g. `XEXTRACT_SERVER_PORT=9092` sets
+   `server.port`, `XEXTRACT_REMOTE_AUTH_TOKEN` sets `remote.auth_token`
+
+`configs/config.yaml` is a commented reference of every option. Paths may use
+`~` and `$HOME`.
+
+Data lives under `download.base_dir` (default `$HOME/Downloads/x-download`):
 
 ```
 $HOME/Downloads/x-download/
-├── cookies/              # Authentication files
-│   ├── x.com/           # Twitter/X cookies
-│   └── telegram/        # Telegram storage
-├── completed/           # Successfully downloaded files
-├── incoming/            # Files being downloaded
-├── logs/                # Date-based log files
-└── config/              # Configuration and database
-    ├── queue.db         # SQLite database
-    ├── config.yaml      # Runtime config (overrides defaults)
-    └── local.yaml       # Optional local overrides (highest priority)
+├── cookies/             # <site>/default.cookie (e.g. x.com/), telegram/ (tdl session)
+├── incoming/            # downloads in progress
+├── completed/           # finished downloads with .info.json sidecars
+│   └── imported/        # files moved here after an Eagle import
+├── logs/                # daily logs and per-task logs
+├── cache/               # e.g. Eagle thumbnails
+└── config/
+    └── config.yaml      # optional override
 ```
+
+The queue database is `~/.config/x-extract-go/queue.db` unless
+`queue.database_path` is set.
 
 **Basic configuration**:
 
 ```yaml
 server:
   host: localhost
-  port: 8080
+  port: 9091
 
 download:
   base_dir: $HOME/Downloads/x-download
   max_retries: 3
-  concurrent_limit: 1
+
+queue:
+  auto_exit_on_empty: true   # exit after empty_wait_time (30s) with nothing queued
+  empty_wait_time: 30s
 
 telegram:
   profile: default
-  cookie_file: $HOME/Downloads/x-download/cookies/x.com/default.cookie
 
 notification:
   enabled: true
@@ -109,59 +133,46 @@ notification:
 
 logging:
   level: info
-  format: json
-  output_path: auto  # Creates date-based logs (YYYYMMDD.log) in logs/ directory
 ```
 
-**Logging Modes**:
-1. **Console** (`output_path: stdout`): Logs to console only (default)
-2. **Date-based** (`output_path: auto`): Single log file per day (`YYYYMMDD.log`)
-3. **Multi-logger** (`--multi-logger` flag): Topic-based logs:
-   - `general-YYYYMMDD.log` - General application logs
-   - `web-access-YYYYMMDD.log` - HTTP request/response logs
-   - `queue-YYYYMMDD.log` - Queue management logs
-   - `download-progress-YYYYMMDD.log` - Download progress logs
-   - `error-YYYYMMDD.log` - All error-level logs
+Binding `server.host` to anything other than a loopback address requires
+`remote.auth_token`.
 
-See `configs/config.yaml` for full configuration options.
+**Logs** (`$base_dir/logs/`):
+
+- `app-YYYYMMDD.log` – application log at `logging.level` (JSON)
+- `queue-YYYYMMDD.log` – queue lifecycle events (JSON)
+- `error-YYYYMMDD.log` – errors only (JSON)
+- `dl-<task id>.log` – output of the tools for one task
+- `import-YYYYMMDD.log` – Eagle imports
 
 ### Deployment and Upgrades
 
-For macOS LaunchAgent installs, rebuild and restart the running service with:
+On macOS the server can run as a LaunchAgent (binaries in `~/.local/bin`):
 
 ```bash
-make dev
+make install-service   # build, copy to ~/.local/bin, install and load the LaunchAgent
+make dev               # rebuild, redeploy and restart after code changes
+make uninstall-service
 ```
 
-See [Deployment and Upgrade Guide](docs/DEPLOYMENT.md) for install, upgrade,
-restart, service status, log locations, and gallery-dl runtime tuning.
-
-**Configuration Priority** (highest to lowest):
-1. Environment variables (prefix: `XEXTRACT_`)
-2. `$base_dir/config/local.yaml` (local overrides)
-3. `$base_dir/config/config.yaml` (runtime config)
-4. `configs/config.yaml` (default config)
+See the [Deployment and Upgrade Guide](docs/DEPLOYMENT.md) for upgrades,
+service status, log locations and gallery-dl tuning.
 
 ## Usage
 
-### Web Interface
+### Web Dashboard
 
-Access the web interface at `http://localhost:8080`
-
-Features:
-- Add downloads with URL
-- Monitor download progress
-- View statistics
-- Filter by status
-- Retry failed downloads
+Open `http://localhost:9091`. The dashboard shows statistics, the task list
+with filters, task details with progress and files, and lets you add,
+cancel, retry and delete downloads. It follows `GET /api/v1/events` and only
+polls while that stream is down.
 
 ### Remote Control
 
-For a home Mac that you want to control from the office, enable the Telegram
-bot. The server polls Telegram outbound, so you do not need to expose the HTTP
-dashboard outside your home network.
-
-Example Telegram remote-control config:
+For a home Mac that you want to control from elsewhere, enable the Telegram
+bot. The server polls Telegram outbound, so you do not need to expose the
+HTTP dashboard outside your home network.
 
 ```yaml
 queue:
@@ -170,69 +181,85 @@ queue:
 remote:
   send_provider: telegram
   telegram_bot_enabled: true
-  telegram_bot_token: "123456:bot-token"
-  telegram_chat_id: "123456789"
+  telegram_bot_token: "<bot token>"
+  telegram_chat_id: "<your chat id>"
   telegram_allowed_chat_ids:
-    - 123456789
+    - <your chat id>
 ```
 
-Remote capabilities:
-- Forward a social post/link to the bot to queue a download
-- Use `/add <url>` or `/crawl <account_url>` to queue explicit links
-- Use `/tasks` to browse all task history with Previous/Next; `/active` shows work in progress
-- Type a caption or task ID to search, or use `/search <text>`
-- Use `/files` to browse persistent file history and saved locations; `/files <id>` opens one task’s records
-- Open a task → **Check available files** → **Send all files** (or select one); `/send <id>` still works
-- Controls and status updates reuse one message, with no separate completion broadcasts. Delivered documents link back to that message.
-- See [Telegram bot guide](docs/TELEGRAM_BOT.md) for commands and delivery behavior.
-- For Apple Shortcuts that previously posted to Telegram Bot API
-  `sendMessage`, post the same form fields to
-  `http://localhost:9091/bot<BOT_TOKEN>/sendMessage` so x-extract can queue
-  the URL before forwarding the message to Telegram
+- Forward a post or link to the bot to queue it; `/add <url>` or
+  `/crawl <account_url>` queue explicit links
+- `/tasks` browses task history, `/active` shows work in progress, `/search`
+  (or just type a caption or task ID) searches
+- `/files` browses saved files; open a task → **Check available files** →
+  **Send all files** (or one); `/send <id>` also works
+- Apple Shortcuts that posted to the Telegram Bot API `sendMessage` can post
+  the same form fields to `http://localhost:9091/bot<BOT_TOKEN>/sendMessage`,
+  so x-extract queues the URL before forwarding the message to Telegram
 
 Only chats listed in `telegram_allowed_chat_ids` or `telegram_chat_id` can
-control the server. Messages from other chats are ignored.
+control the server. See the [Telegram bot guide](docs/TELEGRAM_BOT.md) and
+[docs/TELEGRAM_SETUP.md](docs/TELEGRAM_SETUP.md).
+
+To queue links from anywhere through a small hosted queue (Cloudflare Worker)
+that your Mac relays from, see [docs/RELAY.md](docs/RELAY.md).
+
+### Browser Integration
+
+`chrome-extension/` adds a download button to X, Instagram and Threads posts
+that sends the link to the local server. `tampermonkey/` holds userscripts
+that add post metadata to the Eagle browser extension's captures.
 
 ### CLI
 
 ```bash
-# Add a download
-x-extract-cli add "https://x.com/user/status/123"
+# Add a download (platform is detected from the URL)
+x-extract-cli add "https://x.com/<user>/status/<id>"
 
-# Add with specific mode
-x-extract-cli add "https://t.me/channel/123" --mode single
+# Add with a specific mode or platform
+x-extract-cli add "https://t.me/<channel>/<id>" --mode single
+x-extract-cli add "https://x.com/<user>/media" --filter retweets=false   # gallery-dl timeline
 
-# List downloads
-x-extract-cli list
-
-# Filter by status
+# List, inspect and manage downloads
 x-extract-cli list --status completed
-
-# View statistics
 x-extract-cli stats
-
-# Get download details
 x-extract-cli get <download-id>
-
-# Retry failed download
+x-extract-cli logs <download-id>
 x-extract-cli retry <download-id>
-
-# Cancel download
 x-extract-cli cancel <download-id>
 
-# Import completed downloads that are not in Eagle yet
-x-extract-cli eagle-import
+# Server control (direct process or LaunchAgent)
+x-extract-cli server status|start|stop|restart|health|logs
 
-# List them without importing
+# External tools (run locally)
+x-extract-cli tools status
+x-extract-cli tools install|update [yt-dlp|tdl|gallery-dl]
+x-extract-cli tools tdl-login
+
+# Import completed downloads that are not in Eagle yet
 x-extract-cli eagle-import --dry-run
+x-extract-cli eagle-import
 
 # Fill missing Telegram captions from the message cache
 x-extract-cli regenerate-metadata --dry-run
+
+# Find and fix Eagle item names that break file sync (runs locally)
+x-extract-cli eagle-rename
 ```
 
 The CLI is a client of the server: these commands call its API (starting the
-server if needed), so the database and Eagle are only ever written by the
-server. Use `--server` and `--token` to drive a server on another machine.
+server if needed, unless `--no-auto-start`), so the database and Eagle are only
+ever written by the server. Only `tools`, `eagle-rename` and `server` run
+locally. Use `--server` and `--token` to drive a server on another machine.
+
+### Eagle Import
+
+Set `eagle.auto_import: true` to import each newly completed download into
+Eagle. The server uses Eagle's local API (Web API v2, `/api/v2`, Eagle 4.0
+build 21 or later) and skips import when Eagle is not available, so downloads
+still complete normally. Set `eagle.api_token` only when Eagle runs on another
+machine; requests from localhost need no token. Imported files move to
+`completed/imported/` (`eagle.move_on_success`).
 
 `x-extract-cli eagle-import` imports what never reached Eagle, the same way
 automatic import does:
@@ -246,124 +273,77 @@ Files already moved to `completed/imported/` are never sent again. Before
 sending anything it searches Eagle for the source link (an older importer may
 have added the files without a record): a task found there has those items
 recorded instead, and a task-less file whose type and size match one of those
-items is moved to `imported/` without being sent again. A task
-whose files another task already holds in Eagle (two links that saved the same
-file) gets that task's items. `--batch-size` (default 5) sets the files per
-Eagle call: 3–8 for a library on a NAS or spinning disk, 15–25 on a local SSD.
-Each import appends to `$base_dir/logs/import-YYYYMMDD.log`.
-Set `eagle.auto_import: true` to import each newly completed download
-automatically. The server checks Eagle's local API (Web API v2, `/api/v2`,
-Eagle 4.0 build 21 or later) first and skips import when Eagle is not
-available, so downloads still complete normally. Set `eagle.api_token` only when
-Eagle runs on another machine; requests from localhost need no token.
-Each invocation is separated by a run ID so RayCast-triggered imports and manual runs share the same file without mixing boundaries.
+items is moved to `imported/` without being sent again. A task whose files
+another task already holds in Eagle (two links that saved the same file) gets
+that task's items. `--batch-size` (default 5) sets the files per Eagle call:
+3–8 for a library on a NAS or spinning disk, 15–25 on a local SSD. Each run
+appends to `$base_dir/logs/import-YYYYMMDD.log`, separated by a run ID so
+separate runs do not mix.
 
 ### REST API
 
-#### Add Download
 ```bash
-curl -X POST http://localhost:8080/api/v1/downloads \
+# Add a download
+curl -X POST http://localhost:9091/api/v1/downloads \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://x.com/user/status/123"}'
+  -d '{"url": "https://x.com/<user>/status/<id>"}'
+
+# List downloads and statistics
+curl http://localhost:9091/api/v1/downloads
+curl http://localhost:9091/api/v1/downloads/stats
+
+# Follow task changes (server-sent events)
+curl -N http://localhost:9091/api/v1/events
+
+# Health and readiness
+curl http://localhost:9091/health
+curl http://localhost:9091/ready
 ```
 
-#### List Downloads
-```bash
-curl http://localhost:8080/api/v1/downloads
-```
-
-#### Get Statistics
-```bash
-curl http://localhost:8080/api/v1/downloads/stats
-```
-
-See [API Documentation](docs/API.md) for complete API reference.
+When `remote.auth_token` is set, `/api/v1` requires it (as a bearer token,
+`X-Remote-Token` header, `token` query parameter or cookie). See the
+[API Documentation](docs/API.md) for the complete reference.
 
 ## Development
 
-### Running Tests
-
 ```bash
-# Run all tests
-make test
+make test       # go test -race with coverage (coverage.txt)
+make lint       # go vet and gofmt check
+make fmt        # format code
+make build      # dashboard + both binaries into bin/
 
-# Run tests with coverage
-make test-coverage
-
-# View coverage report
-open coverage.html
+# Run the server in the foreground
+./bin/x-extract-server -server-mode -no-exit
 ```
 
-### Building
-
-```bash
-# Build both server and CLI
-make build
-
-# Build server only
-go build -o bin/x-extract-server ./cmd/server
-
-# Build CLI only
-go build -o bin/x-extract-cli ./cmd/cli
-```
+`make build` rebuilds the dashboard (`bun run build` in `web-dashboard/`) only
+when its sources changed. `make help` lists all targets.
 
 ## Project Structure
 
 ```
 x-extract-go/
-├── cmd/                    # Application entry points
-│   ├── server/            # HTTP server
-│   └── cli/               # CLI tool
-├── internal/              # Private application code
-│   ├── domain/           # Domain models and interfaces
-│   ├── app/              # Application services
-│   └── infrastructure/   # External integrations
-├── pkg/                   # Public libraries
-│   ├── logger/           # Logging utilities
-│   └── validator/        # Validation utilities
-├── api/                   # API handlers and routing
-│   ├── handlers/         # HTTP handlers
-│   └── middleware/       # HTTP middleware
-├── web/                   # Web interface
-│   ├── static/           # CSS, JS assets
-│   └── templates/        # HTML templates
-├── configs/               # Configuration files
-├── deployments/           # Deployment configurations
-│   └── cloudflare/       # Hosted queue (Cloudflare Worker)
-├── test/                  # Integration tests
-├── docs/                  # Documentation
-└── scripts/               # Build and utility scripts
+├── api/                   # Gin router, handlers, middleware
+├── cmd/
+│   ├── server/            # Server entry point (daemon mode)
+│   └── cli/               # CLI, an API client of the server
+├── internal/
+│   ├── app/               # QueueManager, DownloadManager, config loader, Eagle importer, Telegram bot, relay
+│   ├── domain/            # Models, config, repository interfaces
+│   ├── source/            # Platform plugins: x/, telegram/, threads/, gallery/
+│   ├── sink/              # Delivery plugin contract (Eagle import is one)
+│   ├── events/            # Event bus for committed task changes
+│   └── infrastructure/    # SQLite repository, Eagle client, notifications, tool manager
+├── pkg/logger/            # slog multi-logger and log reader
+├── web-dashboard/         # Next.js dashboard (embedded via go:embed)
+├── configs/               # Reference config.yaml
+├── launchd/               # macOS LaunchAgent template
+├── scripts/               # install-service.sh
+├── chrome-extension/      # Browser extension
+├── tampermonkey/          # Userscripts
+├── deployments/cloudflare/  # Hosted queue (Cloudflare Worker)
+└── docs/                  # Documentation
 ```
 
-## Performance
-
-- **Concurrent Downloads**: Process multiple downloads simultaneously
-- **Efficient Queue**: SQLite-based persistent queue
-- **Low Memory**: Optimized for minimal resource usage
-- **Fast Startup**: Sub-second startup time
-
-## Monitoring
-
-### Health Checks
-
-```bash
-# Health check
-curl http://localhost:8080/health
-
-# Readiness check
-curl http://localhost:8080/ready
-```
-
-### Metrics
-
-The application exposes download statistics via the API:
-- Total downloads
-- Downloads by status
-- Success/failure rates
-- Processing times
-
-## Acknowledgments
-
-- Built to replace the legacy bash script system
-- Uses yt-dlp for X/Twitter downloads
-- Uses tdl for Telegram downloads
+To add a platform or a delivery destination, see "Adding a Platform" and
+"Adding a Destination" in [AGENTS.md](AGENTS.md).

@@ -1,7 +1,13 @@
 # Deployment and Upgrade Guide
 
 This guide covers the normal build, deploy, and service lifecycle for a local
-macOS installation.
+macOS installation. Building needs Go and [Bun](https://bun.sh) (for the
+dashboard, which is embedded in the server binary); run `bun install` in
+`web-dashboard/` once after cloning.
+
+`make deploy` builds both binaries into `./bin` and copies them to
+`~/.local/bin`: `x-extract-server` and `x-extract-cli`. The dashboard is only
+rebuilt when its sources changed.
 
 ## macOS LaunchAgent
 
@@ -14,21 +20,28 @@ Install it with:
 make install-service
 ```
 
-The installer builds and deploys the binaries, writes:
+This builds and deploys the binaries, then `scripts/install-service.sh` fills in
+the template in `launchd/` and writes:
 
 ```text
 ~/Library/LaunchAgents/com.x-extract.server.plist
 ```
 
-and loads it with `launchctl`. The service runs:
+and loads it with `launchctl bootstrap`. It starts at login and is restarted if
+it exits (at most every 10 seconds). The service runs:
 
 ```text
 ~/.local/bin/x-extract-server -server-mode -no-exit
 ```
 
-The `-server-mode` flag lets launchd manage the process, and `-no-exit` keeps
-the server available for the dashboard and browser integrations even when the
-queue is empty.
+`-server-mode` runs the server in the foreground instead of forking a
+background copy (launchd is the process manager), and `-no-exit` keeps it up for
+the dashboard and browser integrations even when the queue is empty. Without
+`-no-exit`, a server exits once the queue has been empty for
+`queue.empty_wait_time` (with the default `queue.auto_exit_on_empty: true`), which is what you get when the CLI starts one on
+demand.
+
+The service needs no macOS Full Disk Access or Files and Folders grant.
 
 ## Rebuild After Code Changes
 
@@ -46,6 +59,8 @@ make restart-service
 ```
 
 Use the two-step form when you want to see each phase separately.
+`make restart-service` uses `launchctl kickstart -k` when the LaunchAgent is
+installed and otherwise starts the server directly in the background.
 
 ## Upgrade From Git
 
@@ -78,41 +93,40 @@ launchctl print "gui/$(id -u)/com.x-extract.server"
 For a concise status view:
 
 ```bash
-launchctl print gui/$(id -u)/com.x-extract.server | \
-  grep -E "state|last exit|runs|pid"
+x-extract-cli server status
 ```
 
 Healthy output usually has `state = running` and a `pid`.
 
 ## View Logs
 
-Launchd stdout and stderr:
+Launchd stdout and stderr (startup errors such as a bad config land here):
 
 ```bash
 tail -f ~/Library/Logs/x-extract/launchd-stderr.log
 ```
 
-Application and download logs live under the configured download base:
-
-```text
-~/Downloads/x-download/logs/
-```
-
-Per-download logs are named:
-
-```text
-dl-<download-id>.log
-```
+Application logs live under `$base_dir/logs/` (default
+`~/Downloads/x-download/logs/`): daily `app-`, `queue-`, `error-` and `import-`
+files named `<kind>-YYYYMMDD.log`, plus one `dl-<task-id>.log` per task. See
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md#log-files).
 
 ## Restart, Stop, and Uninstall
 
 Restart the running service:
 
 ```bash
-make restart-service
+make restart-service        # or: x-extract-cli server restart
 ```
 
-Unload and remove the LaunchAgent:
+Stop it until the next login, or start it again (the plist stays installed):
+
+```bash
+x-extract-cli server stop
+x-extract-cli server start
+```
+
+Unload and remove the LaunchAgent (the binaries stay in `~/.local/bin`):
 
 ```bash
 make uninstall-service
@@ -136,7 +150,7 @@ launchctl bootout gui/$(id -u)/com.x-extract.server
 Press `Ctrl-C` to stop the foreground process, then put launchd back in charge:
 
 ```bash
-make install-service
+x-extract-cli server start   # or: make install-service
 ```
 
 ## Adding Links From Anywhere
@@ -145,7 +159,7 @@ To add links while away from home without exposing the Mac, deploy the hosted qu
 
 ## Environment Overrides
 
-Every config key can be set from the environment, which suits containers and keeps secrets out of files. The variable is `XEXTRACT_` plus the key path in capitals with dots as underscores, and it overrides both config files:
+Every config key can be set from the environment, which keeps secrets out of files. The variable is `XEXTRACT_` plus the key path in capitals with dots as underscores, and it overrides both config files:
 
 ```bash
 XEXTRACT_SERVER_HOST=0.0.0.0 \
@@ -154,12 +168,14 @@ XEXTRACT_REMOTE_AUTH_TOKEN="$(cat ~/.x-extract-token)" \
   ~/.local/bin/x-extract-server -server-mode -no-exit
 ```
 
-Order, lowest to highest: built-in defaults, `~/.config/x-extract-go/config.yaml`, `$base_dir/config/config.yaml`, then `XEXTRACT_*` variables.
+Order, lowest to highest: built-in defaults, `~/.config/x-extract-go/config.yaml`, `$base_dir/config/config.yaml`, then `XEXTRACT_*` variables. A `server.host` other than a loopback address needs `remote.auth_token`, or the server refuses to start.
+
+The LaunchAgent the installer writes sets no environment variables, so for the service put settings in the config files.
 
 ## Gallery-dl Runtime Tuning
 
-Account and timeline downloads use `gallery-dl`. The default local config now
-includes pacing and bounded wait settings:
+Account and timeline downloads use `gallery-dl`. These are the default pacing
+and bounded wait settings:
 
 ```yaml
 gallerydl:
@@ -201,7 +217,8 @@ After deploy or upgrade:
 curl -sS -o /dev/null -w "HTTP %{http_code}\n" http://localhost:9091/health
 ```
 
-You can also open:
+or `x-extract-cli server health`, which checks `/health` and `/ready`. You can
+also open the dashboard:
 
 ```text
 http://localhost:9091

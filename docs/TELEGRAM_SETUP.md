@@ -1,178 +1,92 @@
-# Telegram Remote Control Handoff
+# Telegram Remote Control Setup
 
-Created: 2026-06-29
-Repo: `/path/to/x-extract-go`
+Control `x-extract-server` on your Mac by messaging a Telegram bot: paste a link to download it, browse tasks and files, and have files sent back to the chat. The server long-polls the Telegram Bot API, so it only makes outbound requests; no open port, VPN, tunnel or public dashboard is needed.
 
-## Context
+This page covers setup. For what the bot does once it runs (commands, the control message, file delivery), see [TELEGRAM_BOT.md](TELEGRAM_BOT.md).
 
-The project now has a Telegram-first remote-control feature committed as:
+## 1. Create the bot
 
-```text
-cff8a6e Add Telegram remote control
-```
+In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token it gives you. Treat the token like a password: anyone holding it can read the bot's messages and, through the Shortcuts endpoint below, queue links on your server. Never commit it.
 
-The goal is to run `x-extract-server` on the home Mac and control it by messaging a Telegram bot. No VPN/Tailscale/public dashboard is needed for the current MVP.
+## 2. Find your chat ID
 
-## Sensitive Values
-
-Do not commit secrets.
-
-Known setup values:
-
-```text
-telegram_chat_id: 123456789
-telegram_bot_token: REDACTED - user supplied it in the prior conversation
-```
-
-If continuing from a fresh conversation, ask for the bot token again or retrieve it from the runtime config after it has been written.
-
-## Runtime Config Target
-
-Primary runtime config path:
+Send any message to your new bot, then, while the server is **not** running with this bot (only one consumer may poll a bot):
 
 ```bash
-~/.config/x-extract-go/config.yaml
+curl -s "https://api.telegram.org/bot<BOT_TOKEN>/getUpdates"
 ```
 
-Desired config block:
+The number at `message.chat.id` is your chat ID. The bot ignores every chat not on its allowed list.
+
+## 3. Configure
+
+Edit `~/.config/x-extract-go/config.yaml` (or the override at `$base_dir/config/config.yaml`). If a `queue:` or `remote:` section already exists, merge these keys into it rather than adding a second one:
 
 ```yaml
 queue:
-  auto_exit_on_empty: false
+  auto_exit_on_empty: false   # keep the server up while idle (or run it with -no-exit)
 
 remote:
-  send_provider: telegram
   telegram_bot_enabled: true
   telegram_bot_token: "<BOT_TOKEN>"
-  telegram_chat_id: "123456789"
   telegram_allowed_chat_ids:
-    - 123456789
+    - <CHAT_ID>               # a number, not a quoted string
+  telegram_chat_id: "<CHAT_ID>"
   telegram_poll_timeout: 25s
   send_max_file_size: 52428800
 ```
 
-If a `queue:` or `remote:` block already exists, merge the keys rather than duplicating top-level YAML sections.
+| Key | Default | Meaning |
+|---|---|---|
+| `remote.telegram_bot_enabled` | `false` | Start the bot with the server. |
+| `remote.telegram_bot_token` | `""` | Bot token. Can also come from `XEXTRACT_REMOTE_TELEGRAM_BOT_TOKEN`, which keeps it out of the file. |
+| `remote.telegram_allowed_chat_ids` | `[]` | Chats the bot answers. Messages and button taps from any other chat are ignored. |
+| `remote.telegram_chat_id` | `""` | One more allowed chat, as a string. It is also where `POST /api/v1/downloads/:id/send` (the dashboard's send action) delivers files, so set it if you use that. |
+| `remote.telegram_poll_timeout` | `25s` | Long-poll wait per `getUpdates` request. |
+| `remote.send_max_file_size` | `52428800` (50 MB) | Larger files are skipped when sending. 50 MB is the upload limit of Telegram's hosted Bot API. |
+| `remote.send_provider` | `none` | `none` or `telegram`. Becomes `telegram` automatically when the bot is enabled. |
 
-## Current State At Interruption
+The server refuses to start if the bot is enabled without a token, or without at least one chat ID in `telegram_allowed_chat_ids` or `telegram_chat_id`.
 
-The previous setup turn began checking:
+The bot does not keep the server alive by itself: with `queue.auto_exit_on_empty: true` (the default) the server exits once the queue has been idle for `queue.empty_wait_time`, and the bot goes with it.
 
-```bash
-~/.config/x-extract-go/config.yaml
-launchctl print gui/$(id -u)/com.x-extract.server
-pgrep -fl 'x-extract-server|x-extract'
-lsof -nP -iTCP:9091 -sTCP:LISTEN
-```
+## 4. Run
 
-All returned no useful output before interruption. Interpret that as:
-
-- no visible running `x-extract-server` process at that moment
-- no visible listener on port `9091`
-- LaunchAgent label `com.x-extract.server` did not print
-- config may not exist or may not contain a `remote:` block
-
-Re-check before acting.
-
-## Setup Steps
-
-1. Verify or create runtime config:
-
-```bash
-test -f ~/.config/x-extract-go/config.yaml && sed -n '1,240p' ~/.config/x-extract-go/config.yaml
-```
-
-2. Merge the Telegram config block above into `~/.config/x-extract-go/config.yaml`.
-
-3. Build the project:
+For a first test, build and run the server in the foreground:
 
 ```bash
 make build
-```
-
-4. Start the server in the foreground for first test:
-
-```bash
 ./bin/x-extract-server -server-mode -no-exit
 ```
 
-If a service is preferred later, use the repo's LaunchAgent/install flow after the bot is confirmed working.
+For everyday use, install it as a LaunchAgent with `make install-service`; the agent starts on login and runs with `-no-exit`. Restart the server after every config change.
 
-## Bot API Verification
+## 5. Try it
 
-Before starting the server, verify the token is valid:
+In the chat with your bot:
 
-```bash
-curl -s "https://api.telegram.org/bot${BOT_TOKEN}/getMe"
-```
+1. Send `/help`. The bot replies with its control message.
+2. Paste or forward a post link. The control message shows the new task and updates as it downloads.
+3. When it is done, open the task, tap **Check available files**, and pick a file or **Send all files**.
 
-Expected:
+## Apple Shortcuts
 
-```json
-{"ok":true,...}
-```
-
-If the user has sent any message to the bot, verify updates:
-
-```bash
-curl -s "https://api.telegram.org/bot${BOT_TOKEN}/getUpdates"
-```
-
-Expected: at least one update with:
-
-```json
-"chat":{"id":123456789}
-```
-
-## Functional Test In Telegram
-
-With the server running, send the bot:
+A Shortcut written for the Telegram Bot API can queue links on your server by changing only the host. Point its request at your server instead of `api.telegram.org`:
 
 ```text
-/help
+POST http://<server-host>:9091/bot<BOT_TOKEN>/sendMessage
+form fields: chat_id=<CHAT_ID>, text=<message containing links>
 ```
 
-Expected: command list reply.
+The server checks that the token is the configured bot token and that `chat_id` is allowed, queues every link in `text` through the normal queue (duplicates return the existing task), then forwards the same request to Telegram so the message still appears in the chat. The reply is Telegram's response plus `queued` (the tasks created or found) and `skipped` (links that could not be queued). If forwarding to Telegram fails, the reply is `502`, but the links are already queued.
 
-Then:
-
-```text
-/status
-```
-
-Expected: queue summary reply.
-
-Then test a real link:
-
-```text
-/add <supported_social_url>
-```
-
-Expected: queued reply with an 8-character download ID.
-
-After completion:
-
-```text
-/files <download_id>
-/send <download_id>
-```
-
-Expected: file list, then files sent back through Telegram if under `send_max_file_size`.
+The phone must be able to reach the server. Binding `server.host` to anything other than localhost requires `remote.auth_token` to be set (it protects `/api/v1`; the Shortcuts endpoint itself is protected by the bot token). To add links from outside your network without exposing the Mac at all, use the hosted queue instead: see [RELAY.md](RELAY.md).
 
 ## Troubleshooting
 
-- If `/help` does not reply, check server logs in `$base_dir/logs/`.
-- Confirm `queue.auto_exit_on_empty: false`; otherwise the server may exit while idle.
-- Confirm the server was started after writing config.
-- Confirm only one process is polling this bot token. Telegram long polling should have a single consumer.
-- Confirm `telegram_allowed_chat_ids` includes `123456789` as a number, not only a quoted string.
-- If sending files fails, check file size versus `send_max_file_size`.
-- If the bot queues links but download fails, troubleshoot the downloader/cookies independently from the bot.
-
-## Commands For Fresh Continuation
-
-```bash
-cd /path/to/x-extract-go
-git status --short --branch
-git show --stat --oneline cff8a6e
-sed -n '1,240p' ~/.config/x-extract-go/config.yaml 2>/dev/null || true
-```
+- **No reply to `/help`.** Check today's `$base_dir/logs/app-YYYYMMDD.log` for `Telegram getUpdates failed`. Confirm the server was restarted after the config change and that your chat ID is in `telegram_allowed_chat_ids` as a number.
+- **`Conflict` errors from `getUpdates`.** Only one process may poll a bot token. Stop the other consumer (a second server, a `curl getUpdates` loop, another bot framework), and remove any webhook set on the bot (`deleteWebhook`).
+- **The server stopped while idle.** Set `queue.auto_exit_on_empty: false` or run it with `-no-exit`.
+- **A file was skipped as too large.** It exceeds `send_max_file_size`.
+- **"Original files are not accessible".** For files already imported into Eagle, the bot reads the original from the open Eagle library; check that Eagle is running with the right library and its drive is connected.
+- **Links are queued but downloads fail.** That is the downloader, not the bot: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
