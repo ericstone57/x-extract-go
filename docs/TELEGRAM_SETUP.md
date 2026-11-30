@@ -41,7 +41,7 @@ remote:
 | `remote.telegram_bot_enabled` | `false` | Start the bot with the server. |
 | `remote.telegram_bot_token` | `""` | Bot token. Can also come from `XEXTRACT_REMOTE_TELEGRAM_BOT_TOKEN`, which keeps it out of the file. |
 | `remote.telegram_allowed_chat_ids` | `[]` | Chats the bot answers. Messages and button taps from any other chat are ignored. |
-| `remote.telegram_chat_id` | `""` | One more allowed chat, as a string. It is also where `POST /api/v1/downloads/:id/send` (the dashboard's send action) delivers files, so set it if you use that. |
+| `remote.telegram_chat_id` | `""` | One more allowed chat, as a string. It is also where `POST /api/v1/downloads/:id/send` (the dashboard's send action) delivers files; without it, files go to the first chat in `telegram_allowed_chat_ids`. |
 | `remote.telegram_poll_timeout` | `25s` | Long-poll wait per `getUpdates` request. |
 | `remote.send_max_file_size` | `52428800` (50 MB) | Larger files are skipped when sending. 50 MB is the upload limit of Telegram's hosted Bot API. |
 | `remote.send_provider` | `none` | `none` or `telegram`. Becomes `telegram` automatically when the bot is enabled. |

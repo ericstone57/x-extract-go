@@ -57,23 +57,18 @@ type RemoteConfig struct {
 
 // DownloadConfig contains download-related configuration
 type DownloadConfig struct {
-	BaseDir     string        `mapstructure:"base_dir"`
-	LogsDirPath string        `mapstructure:"logs_dir"`
-	MaxRetries  int           `mapstructure:"max_retries"`
-	RetryDelay  time.Duration `mapstructure:"retry_delay"`
-	// Deprecated: ConcurrentLimit is no longer used for global concurrency control.
-	// Downloads now use per-platform semaphores (limit=1 per platform), allowing
-	// different platforms to download in parallel while serializing same-platform downloads.
-	// This field is kept for backward compatibility with existing config files.
-	ConcurrentLimit       int    `mapstructure:"concurrent_limit"`
-	AutoStartWorkers      bool   `mapstructure:"auto_start_workers"`
-	SkipCompletedDirDedup bool   `mapstructure:"skip_completed_dir_dedup"`
-	BinDir                string `mapstructure:"bin_dir"`                 // Directory for managed binaries (default: ~/.config/x-extract-go/bin/)
-	AutoInstall           bool   `mapstructure:"auto_install"`            // Auto-download tools if not found (default: true)
-	PreferManagedBinaries bool   `mapstructure:"prefer_managed_binaries"` // Skip system PATH, always use managed binaries (default: false)
-	YTDLPVersion          string `mapstructure:"ytdlp_version"`           // Pin yt-dlp version: "latest" or "2026.02.21"
-	TDLVersion            string `mapstructure:"tdl_version"`             // Pin tdl version: "latest" or "v0.20.1"
-	GalleryDLVersion      string `mapstructure:"gallerydl_version"`       // Pin gallery-dl version: "latest" or "v1.31.6"
+	BaseDir               string        `mapstructure:"base_dir"`
+	LogsDirPath           string        `mapstructure:"logs_dir"`
+	MaxRetries            int           `mapstructure:"max_retries"`
+	RetryDelay            time.Duration `mapstructure:"retry_delay"`
+	AutoStartWorkers      bool          `mapstructure:"auto_start_workers"`
+	SkipCompletedDirDedup bool          `mapstructure:"skip_completed_dir_dedup"`
+	BinDir                string        `mapstructure:"bin_dir"`                 // Directory for managed binaries (default: ~/.config/x-extract-go/bin/)
+	AutoInstall           bool          `mapstructure:"auto_install"`            // Auto-download tools if not found (default: true)
+	PreferManagedBinaries bool          `mapstructure:"prefer_managed_binaries"` // Skip system PATH, always use managed binaries (default: false)
+	YTDLPVersion          string        `mapstructure:"ytdlp_version"`           // Pin yt-dlp version: "latest" or "2026.02.21"
+	TDLVersion            string        `mapstructure:"tdl_version"`             // Pin tdl version: "latest" or "v0.20.1"
+	GalleryDLVersion      string        `mapstructure:"gallerydl_version"`       // Pin gallery-dl version: "latest" or "v1.31.6"
 }
 
 // CompletedDir returns the completed downloads directory (base_dir/completed)
@@ -174,9 +169,7 @@ type EagleConfig struct {
 
 // LoggingConfig contains logging-related configuration
 type LoggingConfig struct {
-	Level      string `mapstructure:"level"`       // debug, info, warn, error
-	Format     string `mapstructure:"format"`      // json, console
-	OutputPath string `mapstructure:"output_path"` // stdout, stderr, or file path
+	Level string `mapstructure:"level"` // debug, info, warn, error
 }
 
 // DefaultImportedSubdir is where completed files move after an Eagle import,
@@ -249,7 +242,6 @@ func DefaultConfig() *Config {
 			BaseDir:               baseDir,
 			MaxRetries:            3,
 			RetryDelay:            30 * time.Second,
-			ConcurrentLimit:       3,
 			AutoStartWorkers:      true,
 			BinDir:                "",       // Empty = use default ~/.config/x-extract-go/bin/
 			AutoInstall:           true,     // Auto-download tools if not found
@@ -305,9 +297,7 @@ func DefaultConfig() *Config {
 			Method:  "osascript",
 		},
 		Logging: LoggingConfig{
-			Level:      "info",
-			Format:     "console",
-			OutputPath: "stdout",
+			Level: "info",
 		},
 	}
 }

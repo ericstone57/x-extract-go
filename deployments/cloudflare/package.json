@@ -5,7 +5,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "deploy": "wrangler deploy"
+    "deploy": "npx wrangler deploy"
   },
   "devDependencies": {
     "@types/bun": "latest",

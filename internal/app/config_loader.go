@@ -188,9 +188,6 @@ download:
   # Delay between retry attempts
   retry_delay: 30s
 
-  # Unused: each platform runs one download at a time, platforms in parallel.
-  concurrent_limit: 3
-
   # Automatically start download workers when server starts
   auto_start_workers: true
 
@@ -331,16 +328,11 @@ notification:
   # Notification method: osascript (macOS), notify-send (Linux), etc.
   method: osascript
 
-# Logging settings
+# Logging settings. Logs are written as daily JSON files (app, queue, error)
+# in download.logs_dir, default $base_dir/logs.
 logging:
   # Log level: debug, info, warn, error
   level: info
-
-  # Log format: json, console
-  format: console
-
-  # Output path: stdout, stderr, auto (topic-based logs in base_dir/logs/), or file path
-  output_path: stdout
 `
 
 	// Ensure directory exists
@@ -360,10 +352,6 @@ func expandPaths(config *domain.Config) *domain.Config {
 	config.Telegram.StoragePath = expandPath(config.Telegram.StoragePath)
 	config.Twitter.CookieFile = expandPath(config.Twitter.CookieFile)
 	config.GalleryDL.CookieFile = expandPath(config.GalleryDL.CookieFile)
-
-	if config.Logging.OutputPath != "stdout" && config.Logging.OutputPath != "stderr" && config.Logging.OutputPath != "auto" {
-		config.Logging.OutputPath = expandPath(config.Logging.OutputPath)
-	}
 
 	return config
 }
@@ -428,10 +416,6 @@ func validateConfig(config *domain.Config) error {
 
 	if config.Download.MaxRetries < 0 {
 		return fmt.Errorf("max retries cannot be negative")
-	}
-
-	if config.Download.ConcurrentLimit < 1 {
-		return fmt.Errorf("concurrent limit must be at least 1")
 	}
 
 	if config.Queue.DatabasePath == "" {

@@ -69,9 +69,6 @@ download:
   # Delay between retry attempts
   retry_delay: 30s
 
-  # Unused: each platform runs one download at a time, platforms in parallel.
-  concurrent_limit: 3
-
   # Automatically start download workers when server starts
   auto_start_workers: true
 
@@ -222,17 +219,8 @@ notification:
   # Notification method: osascript (macOS), notify-send (Linux), etc.
   method: osascript
 
-# Logging settings
+# Logging settings. Logs are written as daily JSON files (app, queue, error)
+# in download.logs_dir, default $base_dir/logs.
 logging:
   # Log level: debug, info, warn, error
   level: info
-
-  # Log format: json, console
-  format: console
-
-  # Output path options:
-  # - stdout: Print to console
-  # - stderr: Print to stderr
-  # - auto: Topic-based logs in base_dir/logs/ (download, queue, error)
-  # - /path/to/file: Custom file path
-  output_path: stdout

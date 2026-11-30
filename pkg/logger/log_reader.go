@@ -95,7 +95,6 @@ type LogEntry struct {
 	Message   string                 `json:"message"`
 	Category  string                 `json:"category"`
 	Fields    map[string]interface{} `json:"fields,omitempty"`
-	Raw       bool                   `json:"raw,omitempty"` // True if this is raw text (not JSON)
 }
 
 // LogReader provides functionality to read and stream log files
@@ -130,12 +129,6 @@ func (lr *LogReader) GetDownloadLogPath(downloadID string) (string, error) {
 	return filepath.Join(lr.logsDir, "dl-"+downloadID+".log"), nil
 }
 
-// isRawTextCategory returns true if the category uses raw text format
-// Note: "download" and "stderr" are raw text logs written directly by downloaders
-func isRawTextCategory(category LogCategory) bool {
-	return category == "download" || category == "stderr"
-}
-
 // ReadLogs reads log entries from a category log file
 func (lr *LogReader) ReadLogs(category LogCategory, date time.Time, limit int) ([]LogEntry, error) {
 	logPath := lr.GetLogPath(category, date)
@@ -168,23 +161,13 @@ func (lr *LogReader) ReadLogs(category LogCategory, date time.Time, limit int) (
 		startIdx = len(lines) - limit
 	}
 
-	// Parse log entries based on category format
-	isRaw := isRawTextCategory(category)
-
 	for i := startIdx; i < len(lines); i++ {
 		line := lines[i]
 		if line == "" {
 			continue
 		}
 
-		var entry LogEntry
-
-		if isRaw {
-			// Raw text format (download logs)
-			entry = lr.parseRawLogLine(line, category)
-		} else {
-			entry = parseJSONLogLine(line, category)
-		}
+		entry := parseJSONLogLine(line, category)
 
 		entries = append(entries, entry)
 	}
@@ -219,38 +202,6 @@ func parseJSONLogLine(line string, category LogCategory) LogEntry {
 	if len(raw) > 0 {
 		entry.Fields = raw
 	}
-	return entry
-}
-
-// parseRawLogLine parses a raw text log line into a LogEntry
-func (lr *LogReader) parseRawLogLine(line string, category LogCategory) LogEntry {
-	entry := LogEntry{
-		Message:  line,
-		Category: string(category),
-		Raw:      true,
-		Level:    "info",
-	}
-
-	// Try to extract timestamp from formatted lines like "[2006-01-02 15:04:05]"
-	if strings.HasPrefix(line, "[") {
-		if idx := strings.Index(line, "]"); idx > 0 {
-			possibleTs := line[1:idx]
-			if _, err := time.Parse("2006-01-02 15:04:05", possibleTs); err == nil {
-				entry.Timestamp = possibleTs
-				entry.Message = strings.TrimSpace(line[idx+1:])
-			}
-		}
-	}
-
-	// Detect log level from content
-	if strings.Contains(line, "[STDERR]") || strings.Contains(line, "ERROR") || strings.Contains(line, "FAILED") {
-		entry.Level = "error"
-	} else if strings.Contains(line, "WARNING") || strings.Contains(line, "WARN") {
-		entry.Level = "warn"
-	} else if strings.HasPrefix(line, "===") {
-		entry.Level = "debug" // Section markers
-	}
-
 	return entry
 }
 

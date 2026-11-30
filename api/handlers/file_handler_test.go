@@ -80,3 +80,14 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 	require.Equal(t, "allowed.txt", response.Files[0].Name)
 	require.Equal(t, allowedPath, response.Files[0].Path)
 }
+
+func TestSendChatIDFallsBackToTheFirstAllowedChat(t *testing.T) {
+	h := &FileHandler{remoteConfig: &domain.RemoteConfig{TelegramChatID: "42", TelegramAllowedChatIDs: []int64{7, 8}}}
+	require.Equal(t, "42", h.sendChatID())
+
+	h.remoteConfig.TelegramChatID = ""
+	require.Equal(t, "7", h.sendChatID(), "allowed chats alone pass startup validation, so they must work for sends too")
+
+	h.remoteConfig.TelegramAllowedChatIDs = nil
+	require.Empty(t, h.sendChatID())
+}

@@ -15,7 +15,6 @@ func TestDefaultConfig(t *testing.T) {
 	assert.Equal(t, 9091, config.Server.Port)
 	assert.Equal(t, 3, config.Download.MaxRetries)
 	assert.Equal(t, 30*time.Second, config.Download.RetryDelay)
-	assert.Equal(t, 3, config.Download.ConcurrentLimit)
 	assert.True(t, config.Download.AutoStartWorkers)
 	assert.Equal(t, 2, config.GalleryDL.Retries)
 	assert.Equal(t, "2.0-5.0", config.GalleryDL.Sleep)

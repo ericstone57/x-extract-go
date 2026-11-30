@@ -257,7 +257,8 @@ Serve the file as an attachment.
 #### POST /api/v1/downloads/:id/send
 
 Send files through the configured sender. Only `remote.send_provider: telegram`
-exists: files go to `remote.telegram_chat_id` as documents through the Bot API,
+exists: files go to `remote.telegram_chat_id` (or, if that is empty, the first
+of `remote.telegram_allowed_chat_ids`) as documents through the Bot API,
 each up to `remote.send_max_file_size` (default 50 MiB).
 
 ```json

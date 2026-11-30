@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,8 +188,21 @@ func selectFiles(files []domain.DownloadFile, ids []string) []domain.DownloadFil
 	return selected
 }
 
+// sendChatID is where the dashboard's send action delivers files:
+// remote.telegram_chat_id, or else the first of telegram_allowed_chat_ids
+// (startup validation accepts either).
+func (h *FileHandler) sendChatID() string {
+	if h.remoteConfig.TelegramChatID != "" {
+		return h.remoteConfig.TelegramChatID
+	}
+	if len(h.remoteConfig.TelegramAllowedChatIDs) > 0 {
+		return strconv.FormatInt(h.remoteConfig.TelegramAllowedChatIDs[0], 10)
+	}
+	return ""
+}
+
 func (h *FileHandler) sendFilesToTelegram(ctx context.Context, files []domain.DownloadFile) (int, error) {
-	if h.remoteConfig.TelegramBotToken == "" || h.remoteConfig.TelegramChatID == "" {
+	if h.remoteConfig.TelegramBotToken == "" || h.sendChatID() == "" {
 		return 0, fmt.Errorf("telegram sender is not configured")
 	}
 
@@ -215,7 +229,7 @@ func (h *FileHandler) sendTelegramDocument(ctx context.Context, file domain.Down
 		defer pw.Close()
 		defer writer.Close()
 
-		if err := writer.WriteField("chat_id", h.remoteConfig.TelegramChatID); err != nil {
+		if err := writer.WriteField("chat_id", h.sendChatID()); err != nil {
 			errChan <- err
 			return
 		}

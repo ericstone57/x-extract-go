@@ -10,7 +10,7 @@ What's here:
 | `schema.sql` | The database table, applied once with `wrangler d1 execute` |
 | `wrangler.toml` | Worker name, D1 binding |
 | `test/index.test.ts` | Tests, run with `bun test` (no Cloudflare account needed) |
-| `package.json`, `tsconfig.json` | Scripts (`test`, `typecheck`, `deploy`) and TypeScript settings |
+| `package.json`, `tsconfig.json` | Scripts (`test`, `typecheck`, and `deploy`, which runs `npx wrangler deploy`) and TypeScript settings |
 
 ## Deploy, step by step
 
