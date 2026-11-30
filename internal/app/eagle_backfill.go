@@ -292,9 +292,11 @@ func (i *EagleImporter) filesInCompletedDir(task *domain.Download) []string {
 // old CLI importer left files in place when move_on_success was off, a
 // move failed, or its check timed out after Eagle had accepted the file.
 // So before anything is sent, Eagle is searched for the source link; a task
-// with matches has them recorded (linked), task-less files with matches are
-// left alone. A file is never sent twice in one run, and a task whose files
-// another task already holds in Eagle gets that task's items recorded.
+// with matches has them recorded (linked), and a task-less file that one of
+// the matches accounts for (same type and size) is moved like an imported
+// file, never sent again. A file is never sent twice in one run, and a task
+// whose files another task already holds in Eagle gets that task's items
+// recorded.
 func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOptions) (*EagleBackfillResult, error) {
 	s, err := i.scan()
 	if err != nil {

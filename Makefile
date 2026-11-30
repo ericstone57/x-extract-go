@@ -50,7 +50,7 @@ restart-service: ## Restart the server (via launchd if installed, else start dir
 		echo "✓ Started directly (no LaunchAgent installed)"; \
 	fi
 
-dev: deploy restart-service ## Rebuild, deploy to ~/bin, and restart the server
+dev: deploy restart-service ## Rebuild, deploy to ~/.local/bin, and restart the server
 
 test: ## Run tests with coverage
 	go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...

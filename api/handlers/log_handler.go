@@ -23,9 +23,10 @@ func NewLogHandler(logsDir string) *LogHandler {
 	}
 }
 
-// logCategories lists the log files the API may read. download and stderr
-// are raw text; app, queue and error are JSON.
-var logCategories = []string{"app", "download", "stderr", "queue", "error"}
+// logCategories lists the daily log files the API may read (all JSON). A
+// task's own tool output is in its dl-<id>.log, served by GET
+// /downloads/:id/logs.
+var logCategories = []string{"app", "queue", "error"}
 
 // logCategory validates a category path parameter, replying 400 if unknown.
 func logCategory(c *gin.Context, name string) (logger.LogCategory, bool) {

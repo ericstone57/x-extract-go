@@ -12,7 +12,7 @@ BINARY="$HOME/.local/bin/x-extract-server"
 # Launchd stdout/stderr go under ~/Library/Logs/ — macOS TCC does NOT protect
 # this path, whereas ~/Downloads / ~/Documents / ~/Desktop DO, which causes
 # launchd to fail opening StandardOutPath/StandardErrorPath and reject the
-# spawn with EX_CONFIG. App-level logs (zap) continue to use the user's
+# spawn with EX_CONFIG. App-level logs (slog) continue to use the user's
 # configured download logs dir because the server itself runs with the
 # user's TCC context once it's spawned.
 LAUNCHD_LOGS_DIR="$HOME/Library/Logs/x-extract"

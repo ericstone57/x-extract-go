@@ -260,8 +260,9 @@ website and annotation.
 
 Files already moved to the imported subfolder are never sent again. Before
 anything is sent, Eagle is searched for its source link: a task found there
-has those items recorded instead, task-less files found there are left in
-place. A task whose files another task already holds in Eagle is linked to
+has those items recorded instead, and a task-less file whose type and size
+match one of those items is moved to the imported subfolder without being sent
+again. A task whose files another task already holds in Eagle is linked to
 that task's items.
 
 Tune --batch-size to your storage:

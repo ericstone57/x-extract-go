@@ -16,8 +16,8 @@ import (
 
 // EnvPrefix starts the environment variables that override config keys:
 // XEXTRACT_SERVER_PORT=8080 sets server.port, XEXTRACT_REMOTE_AUTH_TOKEN
-// sets remote.auth_token. Use them for containers and hosted workers, where
-// editing a file is awkward and secrets belong in the environment.
+// sets remote.auth_token. Use them for secrets you'd rather keep out of the
+// config file, or to override a key for one run.
 const EnvPrefix = "XEXTRACT"
 
 // LoadConfig loads the configuration. Later sources override earlier ones:
@@ -188,7 +188,7 @@ download:
   # Delay between retry attempts
   retry_delay: 30s
 
-  # Note: concurrent_limit is deprecated. Downloads use per-platform semaphores.
+  # Unused: each platform runs one download at a time, platforms in parallel.
   concurrent_limit: 3
 
   # Automatically start download workers when server starts

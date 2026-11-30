@@ -43,6 +43,18 @@ remote:
   telegram_poll_timeout: 25s
   send_max_file_size: 52428800
 
+# Relay to a hosted queue (docs/RELAY.md). When enabled, the server claims
+# links added to the hosted queue, downloads them here, and reports results.
+# It only makes outbound requests.
+relay:
+  enabled: false
+  url: ""            # e.g. https://x-extract-queue.<you>.workers.dev
+  worker_token: ""   # or set XEXTRACT_RELAY_WORKER_TOKEN
+  worker_name: ""    # empty: this machine's host name
+  poll_interval: 30s # how often to ask for work when idle
+  lease: 5m          # how long a claim lasts without renewal
+  max_in_flight: 4   # tasks claimed but not yet finished
+
 # Download settings
 download:
   # Base directory for all downloads and data
@@ -57,7 +69,7 @@ download:
   # Delay between retry attempts
   retry_delay: 30s
 
-  # Note: concurrent_limit is deprecated. Downloads use per-platform semaphores.
+  # Unused: each platform runs one download at a time, platforms in parallel.
   concurrent_limit: 3
 
   # Automatically start download workers when server starts

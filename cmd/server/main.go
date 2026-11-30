@@ -98,7 +98,7 @@ func runServer() {
 		os.Exit(1)
 	}
 
-	// Initialize multi-logger (3 categories: download, queue, error)
+	// Initialize multi-logger (daily app, queue and error logs)
 	multiLog, err := logger.NewMultiLogger(logger.MultiLoggerConfig{
 		Level:   config.Logging.Level,
 		LogsDir: config.Download.LogsDir(),
@@ -111,7 +111,7 @@ func runServer() {
 
 	log := multiLog.App()
 
-	// --no-exit overrides the config value; useful when managed by launchd/systemd.
+	// --no-exit (passed by the LaunchAgent) overrides the config value.
 	// The relay must keep polling the hosted queue while the local one is idle.
 	if *noExit || config.Relay.Enabled {
 		config.Queue.AutoExitOnEmpty = false
