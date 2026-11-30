@@ -24,12 +24,13 @@ import (
 type fakeEagle struct {
 	mu      sync.Mutex
 	urls    map[string]string // item ID -> source link
+	files   map[string]string // item ID -> "ext/size", as item/get reports them
 	batches []int             // size of each item/add call
 	failAdd int               // the item/add call (1-based) that fails; 0 = none
 }
 
 func newFakeEagle(t *testing.T, existing map[string]string) (*fakeEagle, string) {
-	f := &fakeEagle{urls: map[string]string{}}
+	f := &fakeEagle{urls: map[string]string{}, files: map[string]string{}}
 	for id, link := range existing {
 		f.urls[id] = link
 	}
@@ -70,15 +71,24 @@ func (f *fakeEagle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string][]string{"ids": ids})
 	case "/api/v2/item/get":
-		items := []map[string]string{}
+		items := []map[string]interface{}{}
+		item := func(id string) map[string]interface{} {
+			out := map[string]interface{}{"id": id, "url": f.urls[id]}
+			var ext string
+			var size int64
+			if _, err := fmt.Sscanf(strings.Replace(f.files[id], "/", " ", 1), "%s %d", &ext, &size); err == nil {
+				out["ext"], out["size"] = ext, size
+			}
+			return out
+		}
 		if id := r.URL.Query().Get("id"); id != "" {
-			if link, ok := f.urls[id]; ok {
-				items = append(items, map[string]string{"id": id, "url": link})
+			if _, ok := f.urls[id]; ok {
+				items = append(items, item(id))
 			}
 		} else if keyword := strings.ToLower(r.URL.Query().Get("url")); keyword != "" {
 			for id, link := range f.urls {
 				if strings.Contains(strings.ToLower(link), keyword) {
-					items = append(items, map[string]string{"id": id, "url": link})
+					items = append(items, item(id))
 				}
 			}
 		}
@@ -179,11 +189,14 @@ func TestImportPendingSkipsTasksAlreadyInEagleOrTheImportedFolder(t *testing.T) 
 
 func TestImportPendingImportsFilesNoTaskRefersTo(t *testing.T) {
 	f := newBackfillFixture(t)
-	eagle, endpoint := newFakeEagle(t, map[string]string{"old-b": "https://example.com/post/b"})
+	eagle, endpoint := newFakeEagle(t, map[string]string{"old-b": "https://example.com/post/b", "old-e": "https://example.com/post/e"})
+	eagle.files["old-b"] = "jpg/3" // the same type and size as b.jpg
+	eagle.files["old-e"] = "jpg/9" // another file from that post
 	for _, name := range []string{"a1.jpg", "a2.jpg", "a3.jpg"} {
 		f.file(name, "https://example.com/post/a")
 	}
 	f.file("b.jpg", "https://example.com/post/b") // the old importer sent it and left it in place
+	f.file("e.jpg", "https://example.com/post/e") // Eagle has the link, but not this file
 	f.file("c.jpg", "")                           // no link to check against Eagle
 	f.file("d.jpg")                               // no .info.json: ignored, as before
 	tracked := f.task("https://example.com/t", f.file("t.jpg", "https://example.com/t"))
@@ -192,7 +205,7 @@ func TestImportPendingImportsFilesNoTaskRefersTo(t *testing.T) {
 	importer := f.importer(endpoint, true)
 	dry, err := importer.ImportPending(context.Background(), EagleBackfillOptions{DryRun: true})
 	require.NoError(t, err)
-	require.Len(t, dry.Pending, 3)
+	require.Len(t, dry.Pending, 4)
 	for _, p := range dry.Pending {
 		assert.Equal(t, PendingFiles, p.Kind)
 		assert.Empty(t, p.ID)
@@ -204,14 +217,17 @@ func TestImportPendingImportsFilesNoTaskRefersTo(t *testing.T) {
 	run, err := importer.ImportPending(context.Background(), EagleBackfillOptions{BatchSize: 2})
 	require.NoError(t, err)
 	assert.Equal(t, 1, run.Imported, run.Errors)
-	assert.Equal(t, 1, run.InEagle)
+	assert.Equal(t, 2, run.InEagle)
 	assert.Equal(t, 1, run.Skipped)
 	assert.Zero(t, run.Failed)
 	assert.Equal(t, []int{2, 1}, eagle.addCalls(), "three files in batches of two")
 	for _, name := range []string{"a1.jpg", "a1.info.json", "a3.jpg"} {
 		assert.FileExists(t, filepath.Join(f.completedDir, "imported", name))
 	}
-	assert.FileExists(t, filepath.Join(f.completedDir, "b.jpg"), "a file Eagle already has stays where it is")
+	assert.FileExists(t, filepath.Join(f.completedDir, "imported", "b.jpg"), "a file Eagle already has is moved, not sent again")
+	assert.FileExists(t, filepath.Join(f.completedDir, "imported", "b.info.json"))
+	assert.FileExists(t, filepath.Join(f.completedDir, "e.jpg"), "a file no Eagle item accounts for stays")
+	assert.Contains(t, strings.Join(run.Errors, "\n"), "none the same size as e.jpg")
 
 	again, err := importer.ImportPending(context.Background(), EagleBackfillOptions{})
 	require.NoError(t, err)

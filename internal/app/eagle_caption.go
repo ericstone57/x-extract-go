@@ -17,6 +17,8 @@ type eagleCaptionItem struct {
 	URL        string `json:"url"`
 	Annotation string `json:"annotation"`
 	IsDeleted  bool   `json:"isDeleted"`
+	Ext        string `json:"ext"`
+	Size       int64  `json:"size"`
 }
 
 func (item eagleCaptionItem) matches(sources []string) bool {
@@ -24,7 +26,7 @@ func (item eagleCaptionItem) matches(sources []string) bool {
 }
 
 func captionItemFrom(item eagle.Item) eagleCaptionItem {
-	return eagleCaptionItem{ID: item.ID, URL: item.URL, Annotation: item.Annotation, IsDeleted: item.IsDeleted}
+	return eagleCaptionItem{ID: item.ID, URL: item.URL, Annotation: item.Annotation, IsDeleted: item.IsDeleted, Ext: item.Ext, Size: item.Size}
 }
 
 // captionItem reads one item. Eagle v2 never returns trashed items, so an item

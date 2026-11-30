@@ -61,7 +61,7 @@ type EagleBackfillResult struct {
 	Pending  []PendingEagleImport `json:"pending"`
 	Imported int                  `json:"imported"`
 	Linked   int                  `json:"linked"`           // already in Eagle: recorded on the task, not imported again
-	InEagle  int                  `json:"already_in_eagle"` // task-less files whose link Eagle already has: left in place
+	InEagle  int                  `json:"already_in_eagle"` // task-less files whose link Eagle already has: moved when an item matches, not imported again
 	Skipped  int                  `json:"skipped"`
 	Failed   int                  `json:"failed"`
 	Errors   []string             `json:"errors,omitempty"`
@@ -332,7 +332,7 @@ func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOpt
 			continue
 		}
 		if p.Kind == PendingFiles {
-			outcome, err := i.importFiles(ctx, p, sent, batch)
+			outcome, left, err := i.importFiles(ctx, p, sent, batch)
 			switch {
 			case err != nil:
 				fail(p, err)
@@ -340,7 +340,9 @@ func (i *EagleImporter) ImportPending(ctx context.Context, opts EagleBackfillOpt
 				result.Imported++
 			case outcome == "in_eagle":
 				result.InEagle++
-				result.Errors = append(result.Errors, fmt.Sprintf("%s: Eagle already has items with this link; left %d files in completed/, check them in Eagle", p.label(), len(p.Files)))
+				if len(left) > 0 {
+					result.Errors = append(result.Errors, fmt.Sprintf("%s: Eagle has items with this link, but none the same size as %s; left in completed/, check them in Eagle", p.label(), baseNames(left)))
+				}
 			default:
 				result.Skipped++
 			}
@@ -473,8 +475,9 @@ func (i *EagleImporter) linkShared(ctx context.Context, s *backfillScan, task *d
 
 // importFiles imports one group of task-less files. It returns PendingFiles
 // when they were imported, "in_eagle" when Eagle already has their source
-// link, or "" when they were skipped (already sent this run, or gone).
-func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, sent map[string]bool, batchSize int) (string, error) {
+// link (with the files it left in completed/), or "" when they were skipped
+// (already sent this run, or gone).
+func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, sent map[string]bool, batchSize int) (string, []string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	var files []string
@@ -484,19 +487,22 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 		}
 	}
 	if len(files) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	probe := &domain.Download{URL: p.URL}
-	_, err := i.findCaptionItems(ctx, probe)
+	found, err := i.findCaptionItems(ctx, probe)
 	if err == nil {
-		return "in_eagle", nil
+		for _, f := range files {
+			sent[f] = true
+		}
+		return "in_eagle", i.settleFilesInEagle(files, found), nil
 	}
 	if !errors.Is(err, errNoEagleMatch) {
-		return "", err
+		return "", nil, err
 	}
 	library, err := i.currentLibrary(ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	runID := fmt.Sprintf("backfill-%s", time.Now().Format("20060102-150405.000"))
@@ -520,13 +526,7 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 	}
 	ids, aligned, addErr := i.addInBatches(ctx, items, batchSize)
 	imported, failed := 0, 0
-	importedDir := ""
-	if i.config.MoveOnSuccess {
-		importedDir = filepath.Join(i.completedDir, i.config.ImportedSubdir)
-		if err := os.MkdirAll(importedDir, 0755); err != nil {
-			importedDir = ""
-		}
-	}
+	importedDir := i.importedDirForMove()
 	for index, item := range items[:aligned] {
 		if err := i.requireLibrary(ctx, library); err != nil {
 			addErr = errors.Join(addErr, err)
@@ -551,12 +551,66 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 		_ = importLog.Close(imported, failed)
 	}
 	if addErr != nil {
-		return "", fmt.Errorf("Eagle took %d of %d files before an error: %w", aligned, len(items), addErr)
+		return "", nil, fmt.Errorf("Eagle took %d of %d files before an error: %w", aligned, len(items), addErr)
 	}
 	if failed > 0 {
-		return "", fmt.Errorf("%d imported, %d could not be confirmed in Eagle", imported, failed)
+		return "", nil, fmt.Errorf("%d imported, %d could not be confirmed in Eagle", imported, failed)
 	}
-	return PendingFiles, nil
+	return PendingFiles, nil, nil
+}
+
+// settleFilesInEagle handles task-less files whose source link Eagle already
+// has (an older importer added them and left them in place). A file counts as
+// in Eagle when one of those items has its type and exact size, since Eagle
+// keeps the original bytes; it is moved like an imported file. The files no
+// item accounts for are returned and stay where they are.
+func (i *EagleImporter) settleFilesInEagle(files []string, found []eagleCaptionItem) []string {
+	importedDir := i.importedDirForMove()
+	used := map[string]bool{}
+	var left []string
+	for _, f := range files {
+		info, err := os.Stat(f)
+		match := ""
+		if err == nil {
+			ext := strings.TrimPrefix(filepath.Ext(f), ".")
+			for _, item := range found {
+				if !used[item.ID] && item.Size > 0 && item.Size == info.Size() && strings.EqualFold(item.Ext, ext) {
+					match = item.ID
+					break
+				}
+			}
+		}
+		if match == "" {
+			left = append(left, f)
+			continue
+		}
+		used[match] = true
+		if importedDir != "" {
+			moveImportedFileSet(f, importedDir, nil)
+		}
+	}
+	return left
+}
+
+// importedDirForMove is the folder imported files move to, created if needed,
+// or "" when files stay in place (move_on_success off, or it can't be made).
+func (i *EagleImporter) importedDirForMove() string {
+	if !i.config.MoveOnSuccess {
+		return ""
+	}
+	dir := filepath.Join(i.completedDir, i.config.ImportedSubdir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return ""
+	}
+	return dir
+}
+
+func baseNames(paths []string) string {
+	names := make([]string, len(paths))
+	for index, p := range paths {
+		names[index] = filepath.Base(p)
+	}
+	return strings.Join(names, ", ")
 }
 
 // ImportPendingToEagle runs the Eagle backfill (see EagleImporter.ImportPending).

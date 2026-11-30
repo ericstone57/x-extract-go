@@ -285,7 +285,7 @@ Retry a failed download.
 
 #### POST /api/v1/eagle/import-pending
 
-Imports what never reached Eagle: completed tasks that have no Eagle record and whose files are all still at the top of `completed/`, and media files there that no task refers to and that have an `.info.json` (files in the imported subfolder are never sent again). Eagle is searched for each source link first; existing items are recorded on the task (`linked`) or, for task-less files, left alone (`already_in_eagle`).
+Imports what never reached Eagle: completed tasks that have no Eagle record and whose files are all still at the top of `completed/`, and media files there that no task refers to and that have an `.info.json` (files in the imported subfolder are never sent again). Eagle is searched for each source link first; existing items are recorded on the task (`linked`) or, for task-less files, counted as `already_in_eagle`: a file whose type and size match one of those items is moved to the imported subfolder (when `move_on_success` is on) and not sent again, and any other file stays and is named in `errors`.
 
 Body (all optional): `{"dry_run": true, "batch_size": 5}`. `dry_run` only lists, without contacting Eagle; `batch_size` is the number of files per Eagle `item/add` call (default `eagle.batch_size`).
 

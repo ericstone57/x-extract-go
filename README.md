@@ -254,7 +254,8 @@ automatic import does:
 Files already moved to `completed/imported/` are never sent again. Before
 sending anything it searches Eagle for the source link (an older importer may
 have added the files without a record): a task found there has those items
-recorded instead, and task-less files found there are left in place. A task
+recorded instead, and a task-less file whose type and size match one of those
+items is moved to `imported/` without being sent again. A task
 whose files another task already holds in Eagle (two links that saved the same
 file) gets that task's items. `--batch-size` (default 5) sets the files per
 Eagle call: 3–8 for a library on a NAS or spinning disk, 15–25 on a local SSD.
