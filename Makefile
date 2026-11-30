@@ -1,9 +1,7 @@
-.PHONY: help build build-dashboard deploy dev kill test lint fmt clean deps \
-        docker-build docker-up docker-down docker-logs docker-clean
+.PHONY: help build build-dashboard deploy dev kill test lint fmt clean deps
 
 SERVER_BINARY=x-extract-server
 CLI_BINARY=x-extract-cli
-DOCKER_IMAGE=x-extract:latest
 # Install binaries under ~/.local/bin (XDG-standard, always on local disk).
 # Avoid ~/bin — a common iCloud Drive symlink target; launchd cannot exec
 # dataless iCloud placeholders after reboot and fails silently with EX_CONFIG.
@@ -71,26 +69,5 @@ clean: ## Clean build artifacts
 deps: ## Download and tidy Go dependencies
 	go mod download
 	go mod tidy
-
-docker-build: ## Build Docker image (multi-arch, use LOCAL=1 for local platform)
-	@if [ "$(LOCAL)" = "1" ]; then \
-		docker build -t $(DOCKER_IMAGE):local -f deployments/docker/Dockerfile . ; \
-	else \
-		docker buildx build --platform linux/amd64,linux/arm64 -t $(DOCKER_IMAGE) -f deployments/docker/Dockerfile --load . ; \
-	fi
-
-docker-up: ## Start Docker Compose services (use BUILD=1 to rebuild)
-	@cd deployments/docker && [ -f .env ] || cp .env.example .env
-	cd deployments/docker && docker-compose up -d $(if $(BUILD),--build,)
-
-docker-down: ## Stop Docker Compose services
-	cd deployments/docker && docker-compose down
-
-docker-logs: ## View Docker logs
-	cd deployments/docker && docker-compose logs -f
-
-docker-clean: ## Clean Docker resources
-	cd deployments/docker && docker-compose down -v
-	docker rmi $(DOCKER_IMAGE) $(DOCKER_IMAGE):local 2>/dev/null || true
 
 .DEFAULT_GOAL := help

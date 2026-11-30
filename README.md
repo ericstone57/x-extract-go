@@ -12,7 +12,6 @@ A modern, high-performance download manager for X/Twitter and Telegram media, bu
 - 🔔 **Notifications**: macOS notification support
 - 📊 **Statistics**: Real-time download statistics and monitoring
 - 🔁 **Retry Logic**: Automatic retry with exponential backoff
-- 🐳 **Docker Support**: Containerized deployment ready
 - 📝 **Structured Logging**: JSON and console logging with levels
 - ⚙️ **Flexible Configuration**: YAML-based configuration with environment variable support
 
@@ -68,14 +67,6 @@ make build
 
 # Run server
 ./bin/x-extract-server
-```
-
-#### Using Docker
-
-```bash
-# Build and run with Docker Compose
-cd deployments/docker
-docker-compose up -d
 ```
 
 ### Configuration
@@ -316,22 +307,6 @@ go build -o bin/x-extract-server ./cmd/server
 go build -o bin/x-extract-cli ./cmd/cli
 ```
 
-### Docker Development
-
-```bash
-# Build Docker image
-make docker-build
-
-# Run with Docker Compose
-make docker-up
-
-# View logs
-make docker-logs
-
-# Stop services
-make docker-down
-```
-
 ## Project Structure
 
 ```
@@ -354,7 +329,7 @@ x-extract-go/
 │   └── templates/        # HTML templates
 ├── configs/               # Configuration files
 ├── deployments/           # Deployment configurations
-│   └── docker/           # Docker files
+│   └── cloudflare/       # Hosted queue (Cloudflare Worker)
 ├── test/                  # Integration tests
 ├── docs/                  # Documentation
 └── scripts/               # Build and utility scripts

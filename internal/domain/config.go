@@ -3,8 +3,6 @@ package domain
 import (
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 )
 
@@ -185,36 +183,11 @@ type LoggingConfig struct {
 // relative to the completed directory.
 const DefaultImportedSubdir = "imported"
 
-// IsDocker detects if running inside a Docker container
-func IsDocker() bool {
-	// Check for .dockerenv file
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return true
-	}
-	if runtime.GOOS != "linux" {
-		return false
-	}
-	// Check for Docker in cgroup
-	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
-		if strings.Contains(string(data), "docker") ||
-			strings.Contains(string(data), "kubepods") ||
-			strings.Contains(string(data), "containerd") {
-			return true
-		}
-	}
-	return false
-}
-
 // DefaultConfigDir returns the default configuration directory path
 // Follows XDG Base Directory Specification:
 // - Uses $XDG_CONFIG_HOME/x-extract-go if XDG_CONFIG_HOME is set
 // - Otherwise uses $HOME/.config/x-extract-go
-// - In Docker, uses /app/config
 func DefaultConfigDir() string {
-	if IsDocker() {
-		return "/app/config"
-	}
-
 	xdgConfig := os.Getenv("XDG_CONFIG_HOME")
 	if xdgConfig != "" {
 		return filepath.Join(xdgConfig, "x-extract-go")
@@ -237,14 +210,9 @@ func DefaultQueueDBPath() string {
 	return filepath.Join(DefaultConfigDir(), "queue.db")
 }
 
-// DefaultBaseDir returns the default data directory (base_dir)
-// - Local: $HOME/Downloads/x-download
-// - Docker: /downloads
+// DefaultBaseDir returns the default data directory (base_dir):
+// $HOME/Downloads/x-download
 func DefaultBaseDir() string {
-	if IsDocker() {
-		return "/downloads"
-	}
-
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "$HOME/Downloads/x-download"

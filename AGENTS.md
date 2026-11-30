@@ -34,18 +34,6 @@ make fmt               # Format all Go code
 make clean             # Clean build artifacts
 ```
 
-### Docker
-```bash
-make docker-build       # Build multi-platform Docker image
-make docker-build-local # Build for local platform only
-make docker-up          # Start Docker Compose services
-make docker-up-build    # Rebuild and start services
-make docker-down        # Stop services
-make docker-logs        # View Docker logs
-make docker-status      # Show container status
-make docker-clean       # Remove Docker resources
-```
-
 ### Dependencies
 ```bash
 make deps              # Download and tidy Go modules
@@ -159,7 +147,7 @@ x-extract-go/
 │   ├── server/main.go     # Server entrypoint (daemon mode)
 │   └── cli/               # CLI commands (auto-starts server)
 ├── configs/               # Reference config.yaml
-├── deployments/docker/    # Dockerfile, docker-compose
+├── deployments/cloudflare/ # Hosted queue control plane (Cloudflare Worker)
 ├── internal/
 │   ├── app/               # Services (QueueManager.Submit, DownloadManager, ConfigLoader); sources.go registers platforms
 │   ├── domain/            # Models, config, repository interfaces, telegram models

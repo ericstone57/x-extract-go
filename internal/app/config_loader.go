@@ -22,8 +22,8 @@ const EnvPrefix = "XEXTRACT"
 
 // LoadConfig loads the configuration. Later sources override earlier ones:
 //  1. defaults (domain.DefaultConfig, the only place defaults live)
-//  2. the system config (~/.config/x-extract-go/config.yaml, or
-//     /app/config/config.yaml in Docker), created with comments if missing
+//  2. the system config (~/.config/x-extract-go/config.yaml), created with
+//     comments if missing
 //  3. $base_dir/config/config.yaml, if it exists
 //  4. XEXTRACT_* environment variables
 func LoadConfig() (*domain.Config, error) {
@@ -179,8 +179,7 @@ relay:
 download:
   # Base directory for all downloads and data
   # Subdirectories are auto-created: completed/, incoming/, cookies/, logs/, config/
-  # Local default: $HOME/Downloads/x-download
-  # Docker default: /downloads
+  # Default: $HOME/Downloads/x-download
   base_dir: ""
 
   # Maximum retry attempts for failed downloads

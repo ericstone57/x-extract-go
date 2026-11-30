@@ -45,20 +45,6 @@ ls bin/
 # x-extract-cli
 ```
 
-### Option 2: Using Docker
-
-```bash
-# Clone the repository
-git clone https://github.com/yourusername/x-extract-go.git
-cd x-extract-go/deployments/docker
-
-# Start with Docker Compose
-docker-compose up -d
-
-# Check logs
-docker-compose logs -f
-```
-
 ## Configuration
 
 ### 1. Create Configuration File

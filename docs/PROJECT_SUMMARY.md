@@ -79,10 +79,7 @@ x-extract-go/
 ├── configs/               # Configuration files
 │   └── config.yaml       # Default configuration
 ├── deployments/           # Deployment configurations
-│   ├── docker/           # Docker files
-│   │   ├── Dockerfile
-│   │   └── docker-compose.yml
-│   └── k8s/              # Kubernetes manifests (future)
+│   └── cloudflare/       # Hosted queue (Cloudflare Worker)
 ├── test/                  # Tests
 │   ├── integration/      # Integration tests
 │   └── fixtures/         # Test data
@@ -212,7 +209,6 @@ x-extract-go/
 - **Logging**: Zap (structured logging)
 - **External Tools**: yt-dlp, tdl
 - **Testing**: testify
-- **Containerization**: Docker
 
 ## Testing
 
@@ -246,17 +242,9 @@ make build
 make run-server
 ```
 
-### Docker
-```bash
-make docker-build
-make docker-up
-```
-
-### Production
-- Use Docker image with multi-stage build
-- Configure via environment variables
-- Mount volumes for downloads and database
-- Set up health checks
+### Always-on (macOS)
+- `make install-service` installs a LaunchAgent; `make dev` rebuilds and restarts it
+- Configure via the YAML config or `XEXTRACT_*` environment variables
 
 ## Migration from Bash Scripts
 
@@ -276,7 +264,6 @@ make docker-up
 ## Future Enhancements
 
 ### Planned Features
-- [ ] Kubernetes deployment manifests
 - [ ] Webhook support for notifications
 - [ ] Rate limiting
 - [ ] Authentication/authorization
@@ -326,7 +313,6 @@ make docker-up
 ### Updates
 - Go module updates: `go get -u ./...`
 - External tool updates: yt-dlp, tdl
-- Docker image rebuilds
 
 ## Contributing
 

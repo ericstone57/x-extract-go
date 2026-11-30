@@ -20,11 +20,6 @@ import (
 
 const fileExistCheckTimeout = 2 * time.Second
 
-// IsDockerMode returns true if running in Docker mode
-func IsDockerMode() bool {
-	return os.Getenv("DOCKER_MODE") == "1"
-}
-
 // QueueManager manages the download queue
 type QueueManager struct {
 	repo                  domain.DownloadRepository
@@ -354,8 +349,7 @@ func (qm *QueueManager) DeleteDownload(id string) error {
 
 // shouldAutoExit returns true when the queue has been empty long enough to trigger auto-exit.
 func (qm *QueueManager) shouldAutoExit(emptyStartTime time.Time) bool {
-	return !IsDockerMode() &&
-		qm.config.AutoExitOnEmpty &&
+	return qm.config.AutoExitOnEmpty &&
 		!emptyStartTime.IsZero() &&
 		time.Since(emptyStartTime) > qm.config.EmptyWaitTime
 }

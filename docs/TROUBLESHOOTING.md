@@ -284,9 +284,6 @@ journalctl -u x-extract -f
 
 # Application logs
 tail -f ~/Downloads/x-download/x-extract.log
-
-# Docker logs
-docker logs -f x-extract
 ```
 
 ### Check System Resources

@@ -1,7 +1,6 @@
 # X-Extract Configuration
-# This is a reference config file. The actual config is stored at:
-# - Local: ~/.config/x-extract-go/config.yaml
-# - Docker: /app/config/config.yaml
+# This is a reference config file. The actual config is stored at
+# ~/.config/x-extract-go/config.yaml.
 #
 # You can override settings by creating a config.yaml in your base_dir/config/ folder.
 
@@ -48,8 +47,7 @@ remote:
 download:
   # Base directory for all downloads and data
   # Subdirectories are auto-created: completed/, incoming/, cookies/, logs/, config/
-  # Local default: $HOME/Downloads/x-download
-  # Docker default: /downloads
+  # Default: $HOME/Downloads/x-download
   # Leave empty to use the default
   base_dir: ""
 
@@ -90,8 +88,7 @@ download:
 # Queue settings
 queue:
   # Path to SQLite database
-  # Local default: ~/.config/x-extract-go/queue.db
-  # Docker default: /app/config/queue.db
+  # Default: ~/.config/x-extract-go/queue.db
   # Leave empty to use the default
   database_path: ""
 
