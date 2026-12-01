@@ -8,7 +8,7 @@
 
 ### Core Commands
 ```bash
-make build              # Build server + CLI into ./bin (rebuilds the dashboard if its sources changed)
+make build              # Build server + CLI into ./bin (rebuilds the dashboard if its sources changed; signs them with SIGN_IDENTITY if present)
 make build-dashboard    # Build the Next.js dashboard only (cd web-dashboard && bun run build)
 make test               # Run all Go tests with race detection and coverage (coverage.txt)
 make help               # List every target

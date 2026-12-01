@@ -172,10 +172,12 @@ other X links, but not Telegram ones.
 
 macOS is waiting for an answer to "x-extract-server would like to access files
 in your Downloads folder". Requests that list a folder under `~/Downloads`
-block until someone clicks Allow (other requests still answer). Each rebuild
-is a new program to macOS, so this comes back after `make dev`. Full Disk
-Access is not needed. To avoid the question, keep `download.base_dir` outside
-`~/Downloads`, `~/Documents` and `~/Desktop`.
+block until someone clicks Allow (other requests still answer). Full Disk
+Access is not needed. If it comes back after every `make dev`, the build is
+not signed: `make build` should print "Signed with ...". Create the identity
+with `./scripts/create-signing-cert.sh` (see [DEPLOYMENT.md](DEPLOYMENT.md)).
+Keeping `download.base_dir` outside `~/Downloads`, `~/Documents` and
+`~/Desktop` avoids the question altogether.
 
 #### Cannot create directories
 ```

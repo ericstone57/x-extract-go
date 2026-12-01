@@ -44,9 +44,17 @@ demand.
 The service doesn't need Full Disk Access. With the default `base_dir` under
 `~/Downloads`, macOS asks once whether `x-extract-server` may access the
 Downloads folder; until someone answers, any download or eagle-import that
-lists a folder there waits. Each rebuild counts as a new program, so the
-question comes back after `make dev`: be at the Mac to click Allow, or set
-`download.base_dir` outside `~/Downloads`, `~/Documents` and `~/Desktop`.
+lists a folder there waits. macOS remembers the answer per signing identity,
+so create one once and `make build` signs every build with it:
+
+```bash
+./scripts/create-signing-cert.sh   # self-signed "x-extract local signing" in the login keychain
+make dev                           # then click Allow once
+```
+
+Without it, each rebuild is a new program and the question comes back after
+every `make dev`. Setting `download.base_dir` outside `~/Downloads`,
+`~/Documents` and `~/Desktop` avoids the question altogether.
 
 ## Rebuild After Code Changes
 

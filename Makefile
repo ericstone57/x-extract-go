@@ -1,4 +1,4 @@
-.PHONY: help build build-dashboard deploy dev kill test lint fmt clean deps
+.PHONY: help build build-dashboard sign deploy dev kill test lint fmt clean deps
 
 SERVER_BINARY=x-extract-server
 CLI_BINARY=x-extract-cli
@@ -6,6 +6,10 @@ CLI_BINARY=x-extract-cli
 # Avoid ~/bin — a common iCloud Drive symlink target; launchd cannot exec
 # dataless iCloud placeholders after reboot and fails silently with EX_CONFIG.
 BIN_DIR=$(HOME)/.local/bin
+# Code-signing identity for local builds (scripts/create-signing-cert.sh).
+# macOS keeps privacy answers, such as access to ~/Downloads, per signing
+# identity; unsigned rebuilds would be asked again every time.
+SIGN_IDENTITY ?= x-extract local signing
 
 DASH_DIR=web-dashboard
 DASH_BUILD=$(DASH_DIR)/build
@@ -22,14 +26,29 @@ $(DASH_BUILD): $(DASH_SOURCES)
 
 build-dashboard: $(DASH_BUILD) ## Build Next.js dashboard (incremental)
 
-build: build-dashboard ## Build Go binaries into ./bin (rebuilds dashboard if sources changed)
+build: build-dashboard ## Build Go binaries into ./bin (rebuilds dashboard if sources changed), signed if SIGN_IDENTITY exists
 	go build -o bin/$(SERVER_BINARY) ./cmd/server
 	go build -o bin/$(CLI_BINARY) ./cmd/cli
+	@$(MAKE) --no-print-directory sign
 
+sign: ## Sign ./bin binaries with SIGN_IDENTITY (skipped when it is not in the keychain)
+	@if [ "$$(uname)" = Darwin ] && security find-identity -p codesigning 2>/dev/null | grep -q '"$(SIGN_IDENTITY)"'; then \
+		codesign -f -s "$(SIGN_IDENTITY)" --identifier com.x-extract.server bin/$(SERVER_BINARY) 2>/dev/null && \
+		codesign -f -s "$(SIGN_IDENTITY)" --identifier com.x-extract.cli bin/$(CLI_BINARY) 2>/dev/null && \
+		echo "✓ Signed with \"$(SIGN_IDENTITY)\""; \
+	elif [ "$$(uname)" = Darwin ]; then \
+		echo "Not signed: no \"$(SIGN_IDENTITY)\" identity (scripts/create-signing-cert.sh creates one)"; \
+	fi
+
+# Copy under a temporary name, then rename: a running binary is replaced
+# rather than overwritten in place (macOS can kill a process whose signed
+# file changes under it).
 deploy: build ## Build and copy binaries to $(BIN_DIR) (default ~/.local/bin)
 	@mkdir -p $(BIN_DIR)
-	cp -f bin/$(SERVER_BINARY) $(BIN_DIR)/
-	cp -f bin/$(CLI_BINARY) $(BIN_DIR)/
+	cp -f bin/$(SERVER_BINARY) $(BIN_DIR)/.$(SERVER_BINARY).new
+	mv -f $(BIN_DIR)/.$(SERVER_BINARY).new $(BIN_DIR)/$(SERVER_BINARY)
+	cp -f bin/$(CLI_BINARY) $(BIN_DIR)/.$(CLI_BINARY).new
+	mv -f $(BIN_DIR)/.$(CLI_BINARY).new $(BIN_DIR)/$(CLI_BINARY)
 
 kill: ## Stop the running server
 	@pkill -9 -f $(SERVER_BINARY) || true
