@@ -41,7 +41,12 @@ the dashboard and browser integrations even when the queue is empty. Without
 `queue.empty_wait_time` (with the default `queue.auto_exit_on_empty: true`), which is what you get when the CLI starts one on
 demand.
 
-The service needs no macOS Full Disk Access or Files and Folders grant.
+The service doesn't need Full Disk Access. With the default `base_dir` under
+`~/Downloads`, macOS asks once whether `x-extract-server` may access the
+Downloads folder; until someone answers, any download or eagle-import that
+lists a folder there waits. Each rebuild counts as a new program, so the
+question comes back after `make dev`: be at the Mac to click Allow, or set
+`download.base_dir` outside `~/Downloads`, `~/Documents` and `~/Desktop`.
 
 ## Rebuild After Code Changes
 

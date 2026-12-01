@@ -168,8 +168,14 @@ other X links, but not Telegram ones.
 
 ### Permission Issues
 
-The server needs no macOS Full Disk Access or Files and Folders grant for normal
-use.
+#### Downloads or eagle-import hang after a rebuild
+
+macOS is waiting for an answer to "x-extract-server would like to access files
+in your Downloads folder". Requests that list a folder under `~/Downloads`
+block until someone clicks Allow (other requests still answer). Each rebuild
+is a new program to macOS, so this comes back after `make dev`. Full Disk
+Access is not needed. To avoid the question, keep `download.base_dir` outside
+`~/Downloads`, `~/Documents` and `~/Desktop`.
 
 #### Cannot create directories
 ```
