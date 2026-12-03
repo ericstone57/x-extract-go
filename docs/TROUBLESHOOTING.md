@@ -109,10 +109,8 @@ default) and logs `Resolved external tool` or `External tool not available` in
 the app log. Manage them from the repository:
 
 ```bash
-make tools-status                # what is installed
-make tools                       # install missing tools
-make tools-update                # upgrade all to the configured versions
-make tools-update TOOL=yt-dlp    # one tool
+make tools            # install or upgrade the tools
+make tools-version    # show their versions
 ```
 
 The same commands are `x-extract-cli tools status|install|update [tool...]`.

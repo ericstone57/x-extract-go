@@ -149,7 +149,7 @@ func Resolve(name, configPath, dir string) (string, error) {
 	}
 	st := Check(dir, name)
 	if !st.Installed {
-		return "", fmt.Errorf("%s is not installed in %s (run `make tools` or `x-extract tools install`)", name, dir)
+		return "", fmt.Errorf("%s is not installed in %s (run `make tools` or `x-extract tools update`)", name, dir)
 	}
 	return st.Path, nil
 }

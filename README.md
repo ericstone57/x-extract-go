@@ -60,7 +60,7 @@ See [docs/QUICKSTART.md](docs/QUICKSTART.md) for a step-by-step guide.
 - [Bun](https://bun.sh) to build the dashboard
 - Nothing else: x-extract runs its own yt-dlp, tdl, gallery-dl (with its own
   Python) and ffmpeg from `~/.config/x-extract-go/bin/`, never copies on
-  `PATH`. `make tools` installs them, `make tools-update` upgrades them
+  `PATH`. `make tools` installs or upgrades them
 
 ### Installation
 
@@ -231,7 +231,7 @@ x-extract-cli cancel <download-id>
 # Server control (direct process or LaunchAgent)
 x-extract-cli server status|start|stop|restart|health|logs
 
-# Download tools (run locally; also make tools / tools-update / tools-status)
+# Download tools (run locally; also make tools / tools-version)
 x-extract-cli tools status
 x-extract-cli tools install|update [yt-dlp|tdl|gallery-dl|ffmpeg]
 x-extract-cli tools tdl-login

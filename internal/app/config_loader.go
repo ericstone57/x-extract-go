@@ -197,8 +197,8 @@ download:
 
   # Download tools (yt-dlp, tdl, gallery-dl with its own Python, ffmpeg and
   # ffprobe) live in x-extract's own tools folder and are never taken from
-  # PATH. Install or upgrade them with "make tools" / "make tools-update"
-  # (or "x-extract tools install|update|status").
+  # PATH. Install or upgrade them with "make tools"; "make tools-version"
+  # lists them (or "x-extract tools update|status").
   # The server installs missing tools at startup when this is true.
   auto_install: true
 

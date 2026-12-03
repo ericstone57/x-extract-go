@@ -185,10 +185,8 @@ server:
 ### Tool Not Found or Outdated
 
 ```bash
-make tools-status                # or: x-extract-cli tools status
-make tools                       # install missing tools
-make tools-update                # upgrade all tools
-make tools-update TOOL=yt-dlp    # upgrade one
+make tools            # install or upgrade the tools
+make tools-version    # show their versions
 ```
 
 ### Server Stops on Its Own
