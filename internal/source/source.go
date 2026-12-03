@@ -55,6 +55,8 @@ type Job struct {
 	Dir string
 	// Log receives the tools' output and progress notes for this task.
 	Log io.Writer
+	// env is the environment Exec runs tools with; nil inherits the server's.
+	env []string
 }
 
 // Result is what a source produced.

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -159,4 +160,30 @@ func TestCookieFileAliases(t *testing.T) {
 	assert.Equal(t, threads, CookieFile(cookies, "https://www.threads.net/@a"))
 	assert.Empty(t, CookieFile(cookies, "https://example.com/a"))
 	assert.Empty(t, CookieFile("", "https://x.com/a"))
+}
+
+func TestToolEnvPutsToolsFolderFirstAndDropsUserPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps the existing PATH")
+	}
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin")
+	t.Setenv("HTTPS_PROXY", "http://proxy:8080")
+	env := toolEnv("/tools")
+	var paths []string
+	proxy := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths = append(paths, kv)
+		}
+		proxy = proxy || kv == "HTTPS_PROXY=http://proxy:8080"
+	}
+	if len(paths) != 1 || paths[0] != "PATH=/tools:"+systemPath {
+		t.Errorf("PATH entries = %q", paths)
+	}
+	if !proxy {
+		t.Error("other variables should be kept")
+	}
+	if toolEnv("") != nil {
+		t.Error("no tools folder should inherit the environment")
+	}
 }

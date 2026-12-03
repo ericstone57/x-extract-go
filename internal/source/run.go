@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ type Dirs struct {
 	Incoming  string // staging folders are created here
 	Completed string // finished media is moved here
 	Logs      string // per-task logs, dl-<task id>.log
+	// Tools is x-extract's tools folder (download.bin_dir). Tools run with
+	// it first on PATH; empty leaves the environment as it is.
+	Tools string
 }
 
 // Outcome is the recorded result of a download attempt.
@@ -61,7 +65,7 @@ func run(ctx context.Context, src Source, task *domain.Download, dirs Dirs, log 
 	}
 	defer os.RemoveAll(dir)
 
-	res, err := src.Download(ctx, &Job{Task: task, Dir: dir, Log: log})
+	res, err := src.Download(ctx, &Job{Task: task, Dir: dir, Log: log, env: toolEnv(dirs.Tools)})
 	if res == nil || len(res.Files) == 0 {
 		if err == nil {
 			err = errors.New("no files downloaded")
@@ -143,6 +147,7 @@ func TaskOption(task *domain.Download, key string) string {
 func (j *Job) Exec(ctx context.Context, onLine func(line string), name string, args ...string) error {
 	fmt.Fprintf(j.Log, "$ %s\n", ShellEscapeCommand(name, args...))
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = j.env
 	killTree(cmd)
 	// If something still holds the output open after a kill, stop waiting.
 	cmd.WaitDelay = 5 * time.Second
@@ -192,6 +197,31 @@ func (j *Job) Exec(ctx context.Context, onLine func(line string), name string, a
 		onLine(line)
 	}
 	return cmd.Wait()
+}
+
+// systemPath holds the operating system's own program folders. Tools see
+// these after the tools folder and nothing else from the server's PATH, so
+// yt-dlp and gallery-dl use x-extract's ffmpeg, never a Homebrew one.
+const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// toolEnv is the environment tools run with: the server's, with PATH set
+// to the tools folder followed by the system folders. On Windows the tools
+// folder is put in front of the existing PATH.
+func toolEnv(toolsDir string) []string {
+	if toolsDir == "" {
+		return nil
+	}
+	path := toolsDir + string(os.PathListSeparator) + systemPath
+	if runtime.GOOS == "windows" {
+		path = toolsDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	}
+	env := []string{"PATH=" + path}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
 
 // Logf appends a note to the job log.

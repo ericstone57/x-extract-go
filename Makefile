@@ -1,4 +1,4 @@
-.PHONY: help build build-dashboard sign deploy dev kill test lint fmt clean deps
+.PHONY: help build build-dashboard sign deploy dev kill test lint fmt clean deps tools tools-update tools-status
 
 SERVER_BINARY=x-extract-server
 CLI_BINARY=x-extract-cli
@@ -70,6 +70,19 @@ restart-service: ## Restart the server (via launchd if installed, else start dir
 	fi
 
 dev: deploy restart-service ## Rebuild, deploy to ~/.local/bin, and restart the server
+
+# Download tools: x-extract runs its own yt-dlp, tdl, gallery-dl (with its
+# own Python) and ffmpeg/ffprobe from ~/.config/x-extract-go/bin (or
+# download.bin_dir), never copies found on PATH. Versions follow the
+# *_version settings in the config. TOOL=<name> limits a target to one tool.
+tools: ## Install missing download tools (yt-dlp, tdl, gallery-dl, ffmpeg); TOOL=<name> for one
+	go run ./cmd/cli tools install $(TOOL)
+
+tools-update: ## Upgrade download tools to the configured versions (default: latest); TOOL=<name> for one
+	go run ./cmd/cli tools update $(TOOL)
+
+tools-status: ## Show the installed download tools and their versions
+	@go run ./cmd/cli tools status
 
 test: ## Run tests with coverage
 	go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...

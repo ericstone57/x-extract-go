@@ -58,9 +58,9 @@ See [docs/QUICKSTART.md](docs/QUICKSTART.md) for a step-by-step guide.
 - Go 1.21 or higher, with a C toolchain (the SQLite driver uses cgo; on macOS
   the Xcode Command Line Tools)
 - [Bun](https://bun.sh) to build the dashboard
-- yt-dlp, tdl and gallery-dl: installed automatically into
-  `~/.config/x-extract-go/bin/` when not found in `PATH`
-  (`download.auto_install`)
+- Nothing else: x-extract runs its own yt-dlp, tdl, gallery-dl (with its own
+  Python) and ffmpeg from `~/.config/x-extract-go/bin/`, never copies on
+  `PATH`. `make tools` installs them, `make tools-update` upgrades them
 
 ### Installation
 
@@ -231,9 +231,9 @@ x-extract-cli cancel <download-id>
 # Server control (direct process or LaunchAgent)
 x-extract-cli server status|start|stop|restart|health|logs
 
-# External tools (run locally)
+# Download tools (run locally; also make tools / tools-update / tools-status)
 x-extract-cli tools status
-x-extract-cli tools install|update [yt-dlp|tdl|gallery-dl]
+x-extract-cli tools install|update [yt-dlp|tdl|gallery-dl|ffmpeg]
 x-extract-cli tools tdl-login
 
 # Import completed downloads that are not in Eagle yet

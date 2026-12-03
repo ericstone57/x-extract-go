@@ -11,6 +11,7 @@
 make build              # Build server + CLI into ./bin (rebuilds the dashboard if its sources changed; signs them with SIGN_IDENTITY if present)
 make build-dashboard    # Build the Next.js dashboard only (cd web-dashboard && bun run build)
 make test               # Run all Go tests with race detection and coverage (coverage.txt)
+make tools              # Install missing download tools into ~/.config/x-extract-go/bin (tools-update upgrades, tools-status lists)
 make help               # List every target
 ```
 
@@ -159,7 +160,7 @@ x-extract-go/
 │   │   └── gallery/       # gallery-dl: catch-all, X timelines, and Instagram (gallery.ForSites)
 │   ├── sink/              # Delivery plugin contract (Sink); Eagle import is one, added in cmd/server
 │   ├── events/            # Event bus: the repository publishes every committed task change
-│   └── infrastructure/    # SQLite repo and catalog, notifications, import log; eagle/ (Web API v2 client), binmanager/
+│   └── infrastructure/    # SQLite repo and catalog, notifications, import log; eagle/ (Web API v2 client), binmanager/ (download tools; never from PATH)
 ├── pkg/logger/            # MultiLogger (slog, daily files), LogReader
 ├── launchd/, scripts/     # macOS LaunchAgent plist and its install script
 ├── chrome-extension/, tampermonkey/ # Browser clients that queue links

@@ -63,12 +63,11 @@ type DownloadConfig struct {
 	RetryDelay            time.Duration `mapstructure:"retry_delay"`
 	AutoStartWorkers      bool          `mapstructure:"auto_start_workers"`
 	SkipCompletedDirDedup bool          `mapstructure:"skip_completed_dir_dedup"`
-	BinDir                string        `mapstructure:"bin_dir"`                 // Directory for managed binaries (default: ~/.config/x-extract-go/bin/)
-	AutoInstall           bool          `mapstructure:"auto_install"`            // Auto-download tools if not found (default: true)
-	PreferManagedBinaries bool          `mapstructure:"prefer_managed_binaries"` // Skip system PATH, always use managed binaries (default: false)
-	YTDLPVersion          string        `mapstructure:"ytdlp_version"`           // Pin yt-dlp version: "latest" or "2026.02.21"
-	TDLVersion            string        `mapstructure:"tdl_version"`             // Pin tdl version: "latest" or "v0.20.1"
-	GalleryDLVersion      string        `mapstructure:"gallerydl_version"`       // Pin gallery-dl version: "latest" or "v1.31.6"
+	BinDir                string        `mapstructure:"bin_dir"`           // Tools folder (default: ~/.config/x-extract-go/bin/); tools never come from PATH
+	AutoInstall           bool          `mapstructure:"auto_install"`      // Server installs missing tools at startup (default: true)
+	YTDLPVersion          string        `mapstructure:"ytdlp_version"`     // "latest" or a version such as "2026.02.21"
+	TDLVersion            string        `mapstructure:"tdl_version"`       // "latest" or a version such as "v0.20.1"
+	GalleryDLVersion      string        `mapstructure:"gallerydl_version"` // "latest" or a version such as "1.31.6"
 }
 
 // CompletedDir returns the completed downloads directory (base_dir/completed)
@@ -99,8 +98,8 @@ func (c *DownloadConfig) ConfigDir() string {
 	return filepath.Join(c.BaseDir, "config")
 }
 
-// BinDirectory returns the directory for managed tool binaries.
-// If BinDir is explicitly set, uses that. Otherwise uses ~/.config/x-extract-go/bin/.
+// BinDirectory returns x-extract's tools folder: BinDir when set,
+// otherwise ~/.config/x-extract-go/bin/.
 func (c *DownloadConfig) BinDirectory() string {
 	if c.BinDir != "" {
 		return c.BinDir
@@ -239,16 +238,15 @@ func DefaultConfig() *Config {
 			MaxInFlight:  4,
 		},
 		Download: DownloadConfig{
-			BaseDir:               baseDir,
-			MaxRetries:            3,
-			RetryDelay:            30 * time.Second,
-			AutoStartWorkers:      true,
-			BinDir:                "",       // Empty = use default ~/.config/x-extract-go/bin/
-			AutoInstall:           true,     // Auto-download tools if not found
-			PreferManagedBinaries: false,    // Use system PATH binaries if available
-			YTDLPVersion:          "latest", // Pin: "latest" or specific version like "2026.02.21"
-			TDLVersion:            "latest", // Pin: "latest" or specific version like "v0.20.1"
-			GalleryDLVersion:      "latest", // Pin: "latest" or specific version like "v1.31.6"
+			BaseDir:          baseDir,
+			MaxRetries:       3,
+			RetryDelay:       30 * time.Second,
+			AutoStartWorkers: true,
+			BinDir:           "",       // Empty = ~/.config/x-extract-go/bin/
+			AutoInstall:      true,     // Install missing tools at startup
+			YTDLPVersion:     "latest", // Or a version such as "2026.02.21"
+			TDLVersion:       "latest", // Or a version such as "v0.20.1"
+			GalleryDLVersion: "latest", // Or a version such as "1.31.6"
 		},
 		Queue: QueueConfig{
 			DatabasePath:    "", // Empty means use DefaultQueueDBPath()

@@ -87,33 +87,42 @@ LaunchAgent (see [DEPLOYMENT.md](DEPLOYMENT.md)) or set
 
 ### Download Failures
 
-#### yt-dlp, tdl or gallery-dl not found
+#### yt-dlp, tdl, gallery-dl or ffmpeg not found
 
-At startup the server looks for each tool in this order, and logs
-`Resolved external tool` or `External tool not available` in the app log:
+x-extract runs its own copies of the tools from its tools folder,
+`download.bin_dir` (default `~/.config/x-extract-go/bin/`), and never looks
+on `PATH`, so Homebrew or pip upgrades cannot change or break them:
 
-1. The configured path (`twitter.ytdlp_binary`, `telegram.tdl_binary`,
-   `gallerydl.gallerydl_binary`), if it is not just the bare tool name
-2. `PATH` (skipped when `download.prefer_managed_binaries` is on)
-3. The managed directory, `download.bin_dir` (default
-   `~/.config/x-extract-go/bin/`)
+| Tool | Source | Checked against |
+|---|---|---|
+| yt-dlp | official standalone build, GitHub releases | `SHA2-256SUMS` |
+| tdl | official build, GitHub releases | `tdl_checksums.txt` |
+| gallery-dl | installed with its dependencies into a standalone Python 3.13 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) in `gallery-dl-env/` | the Python's `SHA256SUMS` |
+| ffmpeg, ffprobe | static builds from [ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de) | each file's `.sha256` |
 
-If none is found and `download.auto_install` is on (the default), it downloads
-the tool from its GitHub releases into the managed directory. On macOS,
-gallery-dl has no release binary, so it is installed with `pip3` and needs
-`python3` on `PATH`.
+yt-dlp and gallery-dl run with `PATH` set to the tools folder followed by the
+system folders (`/usr/bin:/bin:/usr/sbin:/sbin`), so they find this ffmpeg.
+`versions.json` in the folder records what is installed.
 
-A LaunchAgent gets a minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), so tools
-installed with Homebrew are not seen there. Either let the server use managed
-copies or set the full path in config. Check and manage the tools with:
+At startup the server installs missing tools (`download.auto_install`, on by
+default) and logs `Resolved external tool` or `External tool not available` in
+the app log. Manage them from the repository:
 
 ```bash
-x-extract-cli tools status
-x-extract-cli tools install yt-dlp
-x-extract-cli tools update gallery-dl
+make tools-status                # what is installed
+make tools                       # install missing tools
+make tools-update                # upgrade all to the configured versions
+make tools-update TOOL=yt-dlp    # one tool
 ```
 
-ffmpeg is not managed; yt-dlp needs it on its `PATH` to merge video and audio.
+The same commands are `x-extract-cli tools status|install|update [tool...]`.
+Versions follow `download.ytdlp_version`, `tdl_version` and
+`gallerydl_version` (`latest` or a pinned version); ffmpeg always installs the
+latest release. The running server picks up upgraded tools with its next
+download.
+
+To run a program of your own instead of the managed copy, set its full path in
+`twitter.ytdlp_binary`, `telegram.tdl_binary` or `gallerydl.gallerydl_binary`.
 
 #### X download fails with 403 or asks to log in
 ```

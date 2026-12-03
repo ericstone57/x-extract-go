@@ -149,12 +149,13 @@ func runServer() {
 	repo.Events = bus
 	go infrastructure.NewNotificationService(&config.Notification, log).Watch(ctx, bus)
 
-	// Resolve external tool binaries (yt-dlp, tdl, gallery-dl)
+	// External tools run from x-extract's own tools folder, never from PATH.
 	binDir := config.Download.BinDirectory()
-	preferManaged := config.Download.PreferManagedBinaries
-	resolveToolBinary(log, "yt-dlp", &config.Twitter.YTDLPBinary, binDir, config.Download.YTDLPVersion, config.Download.AutoInstall, preferManaged)
-	resolveToolBinary(log, "tdl", &config.Telegram.TDLBinary, binDir, config.Download.TDLVersion, config.Download.AutoInstall, preferManaged)
-	resolveToolBinary(log, "gallery-dl", &config.GalleryDL.GalleryDLBinary, binDir, config.Download.GalleryDLVersion, config.Download.AutoInstall, preferManaged)
+	autoInstall := config.Download.AutoInstall
+	resolveTool(log, binmanager.YTDLP, &config.Twitter.YTDLPBinary, binDir, config.Download.YTDLPVersion, autoInstall)
+	resolveTool(log, binmanager.TDL, &config.Telegram.TDLBinary, binDir, config.Download.TDLVersion, autoInstall)
+	resolveTool(log, binmanager.GalleryDL, &config.GalleryDL.GalleryDLBinary, binDir, config.Download.GalleryDLVersion, autoInstall)
+	resolveTool(log, binmanager.FFmpeg, nil, binDir, "latest", autoInstall)
 
 	// Every platform plugin is registered in app.NewSources.
 	sources := app.NewSources(config, repo, multiLog)
@@ -299,18 +300,31 @@ func createDirectories(config *domain.Config) error {
 	return nil
 }
 
-// resolveToolBinary resolves an external tool binary path, auto-installing if needed.
-// It updates the binaryPath pointer in-place so the downloaders use the resolved path.
-func resolveToolBinary(log *slog.Logger, toolName string, binaryPath *string, binDir, version string, autoInstall, preferManaged bool) {
-	resolved, err := binmanager.ResolveOrInstall(toolName, *binaryPath, binDir, version, autoInstall, preferManaged)
+// resolveTool installs a managed tool when it is missing (or a pinned
+// version is not installed) and auto-install is on, then points
+// *binaryPath at the program to run. binaryPath is nil for tools the
+// config has no setting for (ffmpeg, which yt-dlp and gallery-dl find
+// through the tools folder on their PATH).
+func resolveTool(log *slog.Logger, name string, binaryPath *string, binDir, version string, autoInstall bool) {
+	override := binaryPath != nil && binmanager.IsOverride(name, *binaryPath)
+	if autoInstall && !override {
+		if st, installed, err := binmanager.Ensure(name, version, binDir); err != nil {
+			log.Warn("Could not install external tool", slog.String("tool", name), slog.Any("error", err))
+		} else if installed {
+			log.Info("Installed external tool", slog.String("tool", name), slog.String("version", st.Version))
+		}
+	}
+	configured := ""
+	if binaryPath != nil {
+		configured = *binaryPath
+	}
+	resolved, err := binmanager.Resolve(name, configured, binDir)
 	if err != nil {
-		log.Warn("External tool not available",
-			slog.String("tool", toolName),
-			slog.Any("error", err))
+		log.Warn("External tool not available", slog.String("tool", name), slog.Any("error", err))
 		return
 	}
-	*binaryPath = resolved
-	log.Info("Resolved external tool",
-		slog.String("tool", toolName),
-		slog.String("path", resolved))
+	if binaryPath != nil {
+		*binaryPath = resolved
+	}
+	log.Info("Resolved external tool", slog.String("tool", name), slog.String("path", resolved))
 }

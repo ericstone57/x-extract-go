@@ -195,22 +195,20 @@ download:
   # Useful when completed/ contains many files and DB-based de-dup is enough.
   skip_completed_dir_dedup: false
 
-  # Auto-install external tools (yt-dlp, tdl, gallery-dl) if not found in PATH
-  # Set to false to require manual installation
+  # Download tools (yt-dlp, tdl, gallery-dl with its own Python, ffmpeg and
+  # ffprobe) live in x-extract's own tools folder and are never taken from
+  # PATH. Install or upgrade them with "make tools" / "make tools-update"
+  # (or "x-extract tools install|update|status").
+  # The server installs missing tools at startup when this is true.
   auto_install: true
 
-  # Prefer managed binaries over system PATH
-  # When true, always use binaries from ~/.config/x-extract-go/bin/ even if tools exist in PATH
-  # This forces auto-download when auto_install is enabled
-  prefer_managed_binaries: false
-
-  # Version pinning for external tools
-  # Use "latest" to always fetch the newest release, or pin a specific version
+  # Versions: "latest" for the newest release, or pin one.
+  # ffmpeg always installs the latest release.
   ytdlp_version: "latest"     # e.g. "2026.02.21"
   tdl_version: "latest"       # e.g. "v0.20.1"
-  gallerydl_version: "latest" # e.g. "v1.31.6"
+  gallerydl_version: "latest" # e.g. "1.31.6"
 
-  # Override managed binary directory (default: ~/.config/x-extract-go/bin/)
+  # Tools folder (default: ~/.config/x-extract-go/bin/)
   # bin_dir: ""
 
 # Queue settings
@@ -248,7 +246,8 @@ telegram:
   # Extra parameters for tdl command
   extra_params: ""
 
-  # Path to tdl binary
+  # Program to run: "tdl" means the copy in the tools folder; set a
+  # path only to run a tdl of your own instead
   tdl_binary: tdl
 
   # Use takeout mode for Telegram
@@ -259,12 +258,14 @@ twitter:
   # Path to cookie file (empty = use default based on base_dir)
   cookie_file: ""
 
-  # Path to yt-dlp binary
+  # Program to run: "yt-dlp" means the copy in the tools folder; set a
+  # path only to run a yt-dlp of your own instead
   ytdlp_binary: yt-dlp
 
 # Gallery-dl settings (catch-all downloader for 100+ sites)
 gallerydl:
-  # Path to gallery-dl binary
+  # Program to run: "gallery-dl" means the copy in the tools folder; set a
+  # path only to run a gallery-dl of your own instead
   gallerydl_binary: gallery-dl
 
   # Ask gallery-dl for post metadata (captions, authors, dates)

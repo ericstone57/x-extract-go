@@ -8,11 +8,12 @@ Get X-Extract Go up and running in 5 minutes.
   SQLite driver needs it; on macOS install the Xcode Command Line Tools)
 - **Bun** ([install](https://bun.sh)) to build the embedded dashboard
 
-The download tools (**yt-dlp** for X, **tdl** for Telegram, **gallery-dl** for
-Instagram, X timelines and other sites) are installed automatically into
-`~/.config/x-extract-go/bin/` when the server starts and does not find them in
-`PATH`. To use your own copies instead, install them yourself
-(e.g. `brew install yt-dlp gallery-dl`) or set `download.auto_install: false`.
+Nothing else needs installing. x-extract runs its own copies of the download
+tools (**yt-dlp** for X, **tdl** for Telegram, **gallery-dl** for Instagram, X
+timelines and other sites, and **ffmpeg**/**ffprobe**), kept in
+`~/.config/x-extract-go/bin/`. Copies installed with Homebrew, pip or
+otherwise are never used. `make tools` installs them; the server also
+installs any that are missing when it starts.
 
 ## Installation
 
@@ -184,9 +185,10 @@ server:
 ### Tool Not Found or Outdated
 
 ```bash
-x-extract-cli tools status
-x-extract-cli tools install yt-dlp
-x-extract-cli tools update gallery-dl
+make tools-status                # or: x-extract-cli tools status
+make tools                       # install missing tools
+make tools-update                # upgrade all tools
+make tools-update TOOL=yt-dlp    # upgrade one
 ```
 
 ### Server Stops on Its Own

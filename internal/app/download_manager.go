@@ -153,6 +153,7 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 			Incoming:  dm.config.IncomingDir(),
 			Completed: dm.config.CompletedDir(),
 			Logs:      dm.config.LogsDir(),
+			Tools:     dm.config.BinDirectory(),
 		})
 		if outcome != nil { // also set for partial downloads that still fail
 			download.FilePath = outcome.Files[0]
