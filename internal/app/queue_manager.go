@@ -343,7 +343,7 @@ func (qm *QueueManager) DeleteDownload(id string) error {
 		return fmt.Errorf("failed to delete download: %w", err)
 	}
 
-	qm.multiLogger.LogQueueEvent("download_deleted", slog.String("id", id))
+	qm.logQueue("download_deleted", slog.String("id", id))
 	return nil
 }
 

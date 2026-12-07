@@ -139,11 +139,10 @@ func TestVersionHelpers(t *testing.T) {
 	if !sameVersion("v1.31.6", "1.31.6") || sameVersion("", "") || sameVersion("1.2", "1.3") {
 		t.Error("sameVersion")
 	}
-	tl := tools()
-	if got := tl[TDL].normalize("0.20.1"); got != "v0.20.1" {
+	if got := managedTools[TDL].normalize("0.20.1"); got != "v0.20.1" {
 		t.Errorf("tdl normalize = %q", got)
 	}
-	if got := tl[GalleryDL].normalize("v1.31.6"); got != "1.31.6" {
+	if got := managedTools[GalleryDL].normalize("v1.31.6"); got != "1.31.6" {
 		t.Errorf("gallery-dl normalize = %q", got)
 	}
 	if _, err := lookup("nope"); err == nil {

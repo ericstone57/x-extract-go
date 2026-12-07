@@ -318,10 +318,14 @@ func (d *Source) buildTelegramMetadata(url string, messageData *TelegramMessageD
 	}
 }
 
+var (
+	hashtagPattern     = regexp.MustCompile(`#\w+`)
+	tdlUsernamePattern = regexp.MustCompile(`\s+(\S+)\s+(-|\d+:.*)$`)
+)
+
 // extractHashtags extracts hashtags from message text
 func extractHashtags(text string) []string {
-	re := regexp.MustCompile(`#\w+`)
-	matches := re.FindAllString(text, -1)
+	matches := hashtagPattern.FindAllString(text, -1)
 
 	// Remove duplicates and convert to lowercase
 	seen := make(map[string]bool)
@@ -736,13 +740,6 @@ func formatGroupedID(raw *TelegramRawMessage) string {
 	return fmt.Sprintf("%d", raw.GroupedID)
 }
 
-// extractSenderName extracts sender name from raw data
-func extractSenderName(raw *TelegramRawMessage) string {
-	// This is a placeholder - actual sender name extraction
-	// would require additional data from the tdl export
-	return ""
-}
-
 // fetchSingleMessageData retrieves a caption from cache or a bounded album export.
 // It never exports the full channel, and preserves cached metadata on export failure.
 func (d *Source) fetchSingleMessageData(ctx context.Context, channel, messageID string) *TelegramMessageData {
@@ -989,8 +986,7 @@ func parseTDLChatLine(line string) *domain.TelegramChannel {
 
 	// Use a regex to find username pattern before Topics
 	// Pattern: (space)(alphanumeric+ or -)(space+)(-|Topics)$
-	usernameRegex := regexp.MustCompile(`\s+(\S+)\s+(-|\d+:.*)$`)
-	if match := usernameRegex.FindStringSubmatch(remaining); match != nil {
+	if match := tdlUsernamePattern.FindStringSubmatch(remaining); match != nil {
 		username = match[1]
 		// VisibleName is everything before the username match
 		idx := strings.LastIndex(remaining, match[0])

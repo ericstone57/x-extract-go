@@ -53,38 +53,36 @@ type tool struct {
 	install func(version, dir string) (Record, error)
 }
 
-func tools() map[string]tool {
-	return map[string]tool{
-		YTDLP: {
-			files:     []string{exe("yt-dlp")},
-			latest:    func() (string, error) { return latestGitHubTag("yt-dlp/yt-dlp") },
-			normalize: func(v string) string { return v },
-			install:   installYTDLP,
-		},
-		TDL: {
-			files:  []string{exe("tdl")},
-			latest: func() (string, error) { return latestGitHubTag("iyear/tdl") },
-			// Release tags carry a "v": v0.20.1.
-			normalize: func(v string) string { return "v" + strings.TrimPrefix(v, "v") },
-			install:   installTDL,
-		},
-		GalleryDL: {
-			files:     galleryDLFiles(),
-			latest:    latestGalleryDL,
-			normalize: func(v string) string { return strings.TrimPrefix(v, "v") },
-			install:   installGalleryDL,
-		},
-		FFmpeg: {
-			files:     []string{exe("ffmpeg"), exe("ffprobe")},
-			latest:    latestFFmpeg,
-			normalize: func(v string) string { return v },
-			install:   installFFmpeg,
-		},
-	}
+var managedTools = map[string]tool{
+	YTDLP: {
+		files:     []string{exe("yt-dlp")},
+		latest:    func() (string, error) { return latestGitHubTag("yt-dlp/yt-dlp") },
+		normalize: func(v string) string { return v },
+		install:   installYTDLP,
+	},
+	TDL: {
+		files:  []string{exe("tdl")},
+		latest: func() (string, error) { return latestGitHubTag("iyear/tdl") },
+		// Release tags carry a "v": v0.20.1.
+		normalize: func(v string) string { return "v" + strings.TrimPrefix(v, "v") },
+		install:   installTDL,
+	},
+	GalleryDL: {
+		files:     galleryDLFiles(),
+		latest:    latestGalleryDL,
+		normalize: func(v string) string { return strings.TrimPrefix(v, "v") },
+		install:   installGalleryDL,
+	},
+	FFmpeg: {
+		files:     []string{exe("ffmpeg"), exe("ffprobe")},
+		latest:    latestFFmpeg,
+		normalize: func(v string) string { return v },
+		install:   installFFmpeg,
+	},
 }
 
 func lookup(name string) (tool, error) {
-	t, ok := tools()[name]
+	t, ok := managedTools[name]
 	if !ok {
 		return tool{}, fmt.Errorf("unknown tool %q (known: %s)", name, strings.Join(Names, ", "))
 	}

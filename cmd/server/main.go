@@ -55,7 +55,11 @@ func startAsDaemon() {
 	}
 
 	// Fork the process
-	cmd := exec.Command(execPath, "-server-mode")
+	args := []string{"-server-mode"}
+	if *noExit {
+		args = append(args, "-no-exit")
+	}
+	cmd := exec.Command(execPath, args...)
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 

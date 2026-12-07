@@ -89,6 +89,20 @@ func TestResolveMessageText_GroupedResolution(t *testing.T) {
 	assert.Equal(t, "Kengo系列六期。本期共3个批次，第2批次。#DJ0005 🔺会员专享🔻", result)
 }
 
+func TestResolveMessageText_GroupedIDDoesNotBorrowNearbyCaption(t *testing.T) {
+	repo, cleanup := setupCaptionCacheRepo(t)
+	defer cleanup()
+
+	// Message 100 belongs to album A (no text); nearby message 101 belongs to album B.
+	require.NoError(t, repo.SaveMessages([]domain.TelegramMessageCache{
+		{ChannelID: "123", MessageID: "100", Text: "", GroupedID: "album-a"},
+		{ChannelID: "123", MessageID: "101", Text: "Other album caption", GroupedID: "album-b"},
+	}))
+
+	result := resolveMessageText(repo, "123", "100")
+	assert.Equal(t, "", result)
+}
+
 func TestResolveMessageText_NearbyFallback(t *testing.T) {
 	repo, cleanup := setupCaptionCacheRepo(t)
 	defer cleanup()

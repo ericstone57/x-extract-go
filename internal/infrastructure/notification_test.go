@@ -18,3 +18,10 @@ func TestOSAScriptArgsKeepTextOutOfScript(t *testing.T) {
 		t.Fatalf("argv = %q", got)
 	}
 }
+
+func TestTruncateStringPreservesUTF8Runes(t *testing.T) {
+	got := truncateString("你好世界测试标题", 4)
+	if got != "你好世界..." {
+		t.Fatalf("got %q, want %q", got, "你好世界...")
+	}
+}

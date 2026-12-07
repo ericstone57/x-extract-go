@@ -153,7 +153,8 @@ func resolveMessageText(repo telegramMessageLookup, channelID, messageID string)
 		return cached.Text
 	}
 
-	// If message exists but has no text, try grouped message resolution
+	// If message exists and belongs to an album, resolve only within that album.
+	// A known album must never inherit a caption from a different album nearby.
 	if cached != nil && cached.GroupedID != "" {
 		grouped, err := repo.GetMessagesByGroupedID(channelID, cached.GroupedID)
 		if err == nil {
@@ -163,6 +164,7 @@ func resolveMessageText(repo telegramMessageLookup, channelID, messageID string)
 				}
 			}
 		}
+		return ""
 	}
 
 	// Fallback: search nearby message IDs (±3) for text

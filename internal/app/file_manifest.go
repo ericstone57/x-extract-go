@@ -55,7 +55,7 @@ func (s *FileManifestService) BuildContext(ctx context.Context, download *domain
 	done := make(chan result, 1)
 	go func() {
 		defer func() { <-s.lookupSlot }()
-		files, err := s.Build(download)
+		files, err := s.build(ctx, download)
 		done <- result{files, err}
 	}()
 	select {
@@ -78,6 +78,10 @@ func (s *FileManifestService) SetEagleClient(client *eagle.Client) {
 
 // Build returns existing files referenced by the download record and metadata.
 func (s *FileManifestService) Build(download *domain.Download) ([]domain.DownloadFile, error) {
+	return s.build(context.Background(), download)
+}
+
+func (s *FileManifestService) build(ctx context.Context, download *domain.Download) ([]domain.DownloadFile, error) {
 	candidates := s.fileCandidates(download)
 	seen := make(map[string]bool)
 	paths := make([]string, 0, len(candidates))
@@ -103,7 +107,7 @@ func (s *FileManifestService) Build(download *domain.Download) ([]domain.Downloa
 	sort.Strings(paths)
 	files := s.downloadFilesFromPaths(download.ID, paths, true)
 	if len(files) == 0 {
-		files = s.downloadFilesFromPaths(download.ID, s.eagleFileCandidates(download), false)
+		files = s.downloadFilesFromPaths(download.ID, s.eagleFileCandidates(ctx, download), false)
 	}
 
 	return files, nil
@@ -243,7 +247,7 @@ type eagleManifestItem struct {
 // eagleFileCandidates finds the original files of Eagle items whose source URL
 // matches the download. Web API v2 returns no file paths, so the file is read
 // from the item's folder in the open library (see eagle.OriginalPath).
-func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []string {
+func (s *FileManifestService) eagleFileCandidates(ctx context.Context, download *domain.Download) []string {
 	if !s.eagleAPI.Configured() {
 		return nil
 	}
@@ -253,7 +257,6 @@ func (s *FileManifestService) eagleFileCandidates(download *domain.Download) []s
 		return nil
 	}
 
-	ctx := context.Background()
 	libraryPath := ""
 	seenKeywords := make(map[string]bool)
 	seenFiles := make(map[string]bool)

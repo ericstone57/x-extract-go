@@ -145,10 +145,11 @@ func statusNotification(status domain.DownloadStatus) (title, verb string) {
 	return "", ""
 }
 
-// truncateString truncates a string to the specified length
+// truncateString truncates a string to at most maxLen runes without splitting UTF-8 characters.
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
 }
