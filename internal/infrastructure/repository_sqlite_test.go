@@ -394,3 +394,20 @@ func TestClaimIsAtomicAndSaveClaimedRespectsTheClaim(t *testing.T) {
 	second.ClaimID = "someone-else"
 	assert.ErrorIs(t, repo.SaveClaimed(second), domain.ErrNotClaimed)
 }
+
+func TestSQLiteConfiguresWALBusyTimeoutAndURLIndex(t *testing.T) {
+	repo, cleanup := setupTestRepo(t)
+	defer cleanup()
+
+	var journalMode string
+	require.NoError(t, repo.db.Raw("PRAGMA journal_mode").Scan(&journalMode).Error)
+	assert.Equal(t, "wal", journalMode)
+
+	var busyTimeout int
+	require.NoError(t, repo.db.Raw("PRAGMA busy_timeout").Scan(&busyTimeout).Error)
+	assert.Equal(t, 5000, busyTimeout)
+
+	var indexCount int64
+	require.NoError(t, repo.db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'downloads' AND sql LIKE '%url%'").Scan(&indexCount).Error)
+	assert.GreaterOrEqual(t, indexCount, int64(1), "downloads.url should be indexed")
+}

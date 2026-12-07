@@ -47,6 +47,22 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
+	if sqlDB, err := db.DB(); err == nil {
+		// SQLite supports one writer at a time; keeping a single pooled
+		// connection avoids SQLITE_BUSY contention between goroutines and
+		// ensures PRAGMA settings apply to every query.
+		sqlDB.SetMaxOpenConns(1)
+	}
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA synchronous=NORMAL",
+	} {
+		if err := db.Exec(pragma).Error; err != nil {
+			return nil, fmt.Errorf("configure sqlite (%s): %w", pragma, err)
+		}
+	}
+
 	// Auto-migrate the schema for Download and TelegramChannel
 	if err := db.AutoMigrate(&domain.Download{}, &domain.TelegramChannel{}); err != nil {
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
@@ -66,13 +82,14 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 
 // Create creates a new download
 func (r *SQLiteDownloadRepository) Create(download *domain.Download) error {
+	obs := r.observeDownloadFiles(download)
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	return r.published(r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(download).Error; err != nil {
 			return err
 		}
-		return r.syncCatalog(tx, download)
+		return r.syncCatalog(tx, download, obs)
 	}), events.Changed(download))
 }
 
@@ -94,6 +111,7 @@ func (r *SQLiteDownloadRepository) FindByURL(url string, statuses []domain.Downl
 
 // Update updates an existing download
 func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
+	obs := r.observeDownloadFiles(download)
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	// Use Update with explicit columns to ensure all fields are saved
@@ -107,7 +125,7 @@ func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 			return nil
 		}
 		updated = true
-		return r.syncCatalogID(tx, download.ID)
+		return r.syncCatalogID(tx, download.ID, obs)
 	})
 	if err == nil && updated {
 		r.Events.Publish(events.Changed(download))
@@ -184,7 +202,7 @@ func (r *SQLiteDownloadRepository) ResetOrphanedProcessing() (int64, error) {
 		}
 		count = result.RowsAffected
 		for _, id := range ids {
-			if err := r.syncCatalogID(tx, id); err != nil {
+			if err := r.syncCatalogID(tx, id, nil); err != nil {
 				return err
 			}
 		}
@@ -221,7 +239,7 @@ func (r *SQLiteDownloadRepository) Claim(platform domain.Platform, claimID strin
 		}
 		d.Status, d.ClaimID, d.StartedAt, d.UpdatedAt = domain.StatusProcessing, claimID, &now, now
 		claimed = &d
-		return r.syncCatalogID(tx, d.ID)
+		return r.syncCatalogID(tx, d.ID, nil)
 	})
 	if err != nil || claimed == nil {
 		return nil, err
@@ -243,7 +261,7 @@ func (r *SQLiteDownloadRepository) Cancel(id string) (bool, error) {
 			return result.Error
 		}
 		changed = true
-		return r.syncCatalogID(tx, id)
+		return r.syncCatalogID(tx, id, nil)
 	})
 	if err == nil && changed {
 		r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: id, Status: domain.StatusCancelled})
@@ -253,6 +271,7 @@ func (r *SQLiteDownloadRepository) Cancel(id string) (bool, error) {
 
 // SaveClaimed writes a claimed task only while its claim still holds.
 func (r *SQLiteDownloadRepository) SaveClaimed(download *domain.Download) error {
+	obs := r.observeDownloadFiles(download)
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -265,7 +284,7 @@ func (r *SQLiteDownloadRepository) SaveClaimed(download *domain.Download) error 
 		if result.RowsAffected == 0 {
 			return domain.ErrNotClaimed
 		}
-		return r.syncCatalogID(tx, download.ID)
+		return r.syncCatalogID(tx, download.ID, obs)
 	})
 	return r.published(err, events.Changed(download))
 }
@@ -554,6 +573,7 @@ func (r *SQLiteDownloadRepository) GetNearbyMessages(channelID, messageID string
 
 // UpdateMetadataIfUnchanged updates only metadata for an unchanged completed task.
 func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metadata string) (bool, error) {
+	obs := r.observeMetadataFiles(metadata)
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	changed := false
@@ -564,7 +584,7 @@ func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metad
 		}
 		changed = result.RowsAffected == 1
 		if changed {
-			return r.syncCatalogID(tx, id)
+			return r.syncCatalogID(tx, id, obs)
 		}
 		return nil
 	})
@@ -576,6 +596,7 @@ func (r *SQLiteDownloadRepository) UpdateMetadataIfUnchanged(id, previous, metad
 
 // UpdateEagleState never overwrites task metadata or resurrects a deleted task.
 func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.EagleTaskState) error {
+	obs := r.observeEagleStateFiles(state)
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	data, err := json.Marshal(state)
@@ -590,6 +611,6 @@ func (r *SQLiteDownloadRepository) UpdateEagleState(id string, state *domain.Eag
 		if result.RowsAffected != 1 {
 			return fmt.Errorf("task changed or was deleted while saving Eagle state")
 		}
-		return r.syncCatalogID(tx, id)
+		return r.syncCatalogID(tx, id, obs)
 	}), events.Event{Kind: events.TaskChanged, TaskID: id})
 }

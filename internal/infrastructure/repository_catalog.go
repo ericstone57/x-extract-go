@@ -79,6 +79,101 @@ func recordID(taskID, path string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(taskID+"\x00"+path)).String()
 }
 
+type fileObservation struct {
+	isDir bool
+	size  *int64
+}
+
+func (r *SQLiteDownloadRepository) importedSubdir() string {
+	if r.ImportedSubdir != "" {
+		return r.ImportedSubdir
+	}
+	return domain.DefaultImportedSubdir
+}
+
+func observePaths(paths []string, imported string) map[string]fileObservation {
+	if len(paths) == 0 {
+		return nil
+	}
+	obs := make(map[string]fileObservation, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if _, done := obs[path]; done {
+			continue
+		}
+		var item fileObservation
+		if info, err := os.Stat(path); err == nil {
+			if info.IsDir() {
+				item.isDir = true
+			} else {
+				sz := info.Size()
+				item.size = &sz
+			}
+		} else {
+			moved := filepath.Join(filepath.Dir(path), imported, filepath.Base(path))
+			if info, err := os.Stat(moved); err == nil && !info.IsDir() {
+				sz := info.Size()
+				item.size = &sz
+			}
+		}
+		obs[path] = item
+	}
+	return obs
+}
+
+func catalogFileCandidates(d *domain.Download, meta domain.MediaMetadata) []string {
+	var candidates []string
+	candidates = append(candidates, meta.Files...)
+	if d.FilePath != "" {
+		candidates = append(candidates, d.FilePath)
+	}
+	if d.Eagle != nil {
+		for _, item := range d.Eagle.Items {
+			if item.FilePath != "" {
+				candidates = append(candidates, item.FilePath)
+			}
+		}
+	}
+	return candidates
+}
+
+// observeDownloadFiles stats a completed task's files before acquiring writeMu
+// or opening a SQLite transaction so a slow disk never stalls DB writes.
+func (r *SQLiteDownloadRepository) observeDownloadFiles(d *domain.Download) map[string]fileObservation {
+	if d == nil || d.Status != domain.StatusCompleted {
+		return nil
+	}
+	var meta domain.MediaMetadata
+	_ = json.Unmarshal([]byte(d.Metadata), &meta)
+	return observePaths(catalogFileCandidates(d, meta), r.importedSubdir())
+}
+
+func (r *SQLiteDownloadRepository) observeMetadataFiles(raw string) map[string]fileObservation {
+	if raw == "" {
+		return nil
+	}
+	var meta domain.MediaMetadata
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return nil
+	}
+	return observePaths(meta.Files, r.importedSubdir())
+}
+
+func (r *SQLiteDownloadRepository) observeEagleStateFiles(state *domain.EagleTaskState) map[string]fileObservation {
+	if state == nil || len(state.Items) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(state.Items))
+	for _, item := range state.Items {
+		if item.FilePath != "" {
+			paths = append(paths, item.FilePath)
+		}
+	}
+	return observePaths(paths, r.importedSubdir())
+}
+
 func (r *SQLiteDownloadRepository) migrateCatalog() error {
 	if err := r.db.AutoMigrate(&domain.CatalogTask{}, &domain.FileRecord{}, &domain.FileDestination{}); err != nil {
 		return err
@@ -93,9 +188,13 @@ func (r *SQLiteDownloadRepository) migrateCatalog() error {
 		if len(batch) == 0 {
 			break
 		}
+		batchObs := make([]map[string]fileObservation, len(batch))
+		for idx := range batch {
+			batchObs[idx] = r.observeDownloadFiles(&batch[idx])
+		}
 		if err := r.db.Transaction(func(tx *gorm.DB) error {
-			for _, d := range batch {
-				if err := r.syncCatalog(tx, &d); err != nil {
+			for idx := range batch {
+				if err := r.syncCatalog(tx, &batch[idx], batchObs[idx]); err != nil {
 					return err
 				}
 			}
@@ -107,23 +206,14 @@ func (r *SQLiteDownloadRepository) migrateCatalog() error {
 	return nil
 }
 
-func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download) error {
-	imported := r.ImportedSubdir
-	if imported == "" {
-		imported = domain.DefaultImportedSubdir
-	}
+func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download, obs map[string]fileObservation) error {
 	var meta domain.MediaMetadata
 	_ = json.Unmarshal([]byte(d.Metadata), &meta)
-	var paths struct {
-		Files []string `json:"files"`
-	}
-	_ = json.Unmarshal([]byte(d.Metadata), &paths)
 	if d.Status == domain.StatusCompleted {
-		candidates := append([]string{}, paths.Files...)
+		candidates := append([]string{}, meta.Files...)
 		if d.FilePath != "" {
-			if info, err := os.Stat(d.FilePath); err == nil && !info.IsDir() {
-				candidates = append(candidates, d.FilePath)
-			} else if filepath.Ext(d.FilePath) != "" {
+			stat, known := obs[d.FilePath]
+			if (known && !stat.isDir && stat.size != nil) || filepath.Ext(d.FilePath) != "" {
 				candidates = append(candidates, d.FilePath)
 			}
 		}
@@ -140,20 +230,18 @@ func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download) 
 				continue
 			}
 			seen[path] = true
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
+			stat := obs[path]
+			if stat.isDir {
 				continue
 			}
 			rec := domain.FileRecord{ID: recordID(d.ID, path), TaskID: d.ID, Name: filepath.Base(path), OriginalPath: path, SourceURL: d.URL, Platform: d.Platform, RecordedAt: d.CreatedAt, Evidence: "task_metadata", ContentType: mime.TypeByExtension(filepath.Ext(path))}
 			if d.CompletedAt != nil {
 				rec.RecordedAt = *d.CompletedAt
 			}
-			for _, candidate := range []string{path, filepath.Join(filepath.Dir(path), imported, filepath.Base(path))} {
-				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-					size := info.Size()
-					rec.Size = &size
-					rec.Evidence = "observed_file"
-					break
-				}
+			if stat.size != nil {
+				size := *stat.size
+				rec.Size = &size
+				rec.Evidence = "observed_file"
 			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rec).Error; err != nil {
 				return err
@@ -215,12 +303,12 @@ func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download) 
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"url", "platform", "title", "status", "file_count", "destination", "caption_status", "import_status", "needs_attention", "search_text", "updated_at"})}).Create(&summary).Error
 }
-func (r *SQLiteDownloadRepository) syncCatalogID(tx *gorm.DB, id string) error {
+func (r *SQLiteDownloadRepository) syncCatalogID(tx *gorm.DB, id string, obs map[string]fileObservation) error {
 	var d domain.Download
 	if err := tx.Omit("process_log").First(&d, "id = ?", id).Error; err != nil {
 		return err
 	}
-	return r.syncCatalog(tx, &d)
+	return r.syncCatalog(tx, &d, obs)
 }
 
 type catalogCursor struct {
@@ -369,7 +457,7 @@ func (r *SQLiteDownloadRepository) AddFileDestination(id string, dest domain.Fil
 			return err
 		}
 		taskID = task.ID
-		return r.syncCatalog(tx, &task)
+		return r.syncCatalog(tx, &task, nil)
 	})
 	if err == nil && taskID != "" {
 		r.Events.Publish(events.Event{Kind: events.TaskChanged, TaskID: taskID})

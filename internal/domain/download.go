@@ -41,7 +41,7 @@ const (
 type Download struct {
 	Eagle        *EagleTaskState `json:"eagle,omitempty" gorm:"column:eagle_state;serializer:json;type:text"`
 	ID           string          `json:"id" gorm:"primaryKey"`
-	URL          string          `json:"url" gorm:"not null"`
+	URL          string          `json:"url" gorm:"not null;index"`
 	Platform     Platform        `json:"platform" gorm:"not null"`
 	Status       DownloadStatus  `json:"status" gorm:"not null;index"`
 	Mode         DownloadMode    `json:"mode" gorm:"default:default"`
