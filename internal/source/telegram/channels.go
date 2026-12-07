@@ -5,12 +5,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 var tdlUsernamePattern = regexp.MustCompile(`\s+(\S+)\s+(-|\d+:.*)$`)
@@ -22,8 +22,7 @@ func (d *Source) FetchChannelList(ctx context.Context) (map[string]*domain.Teleg
 	cmdCtx, cancel := context.WithTimeout(ctx, telegramChannelListTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, d.config.TDLBinary, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := source.RunCommand(cmdCtx, d.toolsDir(), d.config.TDLBinary, args...)
 	if err != nil {
 		if cmdCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("tdl chat ls timed out after %s", telegramChannelListTimeout)

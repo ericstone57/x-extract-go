@@ -34,6 +34,7 @@ type TelegramBotController struct {
 	allowedChats map[int64]bool
 	panels       sync.Map // chat ID -> serialized control-message state
 	uploadSlot   chan struct{}
+	handlerWg    sync.WaitGroup
 	offset       int64
 }
 
@@ -75,7 +76,9 @@ func NewTelegramBotController(
 }
 
 // Run starts Telegram long polling and status-change notifications.
+// It waits for in-flight update handlers to finish before returning.
 func (b *TelegramBotController) Run(ctx context.Context) error {
+	defer b.handlerWg.Wait()
 	b.logger.Info("Starting Telegram remote-control bot")
 	if err := b.setBotCommands(ctx); err != nil {
 		b.logger.Warn("Telegram setMyCommands failed", slog.Any("error", err))
@@ -84,7 +87,11 @@ func (b *TelegramBotController) Run(ctx context.Context) error {
 	notifyCtx, notifyCancel := context.WithCancel(ctx)
 	defer notifyCancel()
 	if b.events != nil {
-		go b.followTaskEvents(notifyCtx)
+		b.handlerWg.Add(1)
+		go func() {
+			defer b.handlerWg.Done()
+			b.followTaskEvents(notifyCtx)
+		}()
 	}
 
 	for {
@@ -118,7 +125,9 @@ func (b *TelegramBotController) Run(ctx context.Context) error {
 }
 
 func (b *TelegramBotController) dispatchUpdate(ctx context.Context, update telegramUpdate) {
+	b.handlerWg.Add(1)
 	go func() {
+		defer b.handlerWg.Done()
 		handlerCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		b.handleUpdate(handlerCtx, update)

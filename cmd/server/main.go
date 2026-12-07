@@ -211,12 +211,15 @@ func runServer() {
 		go app.NewRelay(&config.Relay, worker, queueMgr, downloadMgr, repo, bus, log).Run(ctx)
 	}
 
+	var botDone chan struct{}
 	if config.Remote.TelegramBotEnabled {
 		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, bus, log)
 		if err != nil {
 			fatal(log, "Failed to initialize Telegram remote-control bot", slog.Any("error", err))
 		}
+		botDone = make(chan struct{})
 		go func() {
+			defer close(botDone)
 			if err := telegramBot.Run(ctx); err != nil && err != context.Canceled {
 				log.Error("Telegram remote-control bot stopped", slog.Any("error", err))
 			}
@@ -277,6 +280,13 @@ func runServer() {
 	}
 	if err := downloadMgr.WaitForSinks(shutdownCtx); err != nil {
 		log.Warn("Timed out waiting for background deliveries to finish", slog.Int("in_flight", downloadMgr.InFlightSinks()), slog.Any("error", err))
+	}
+	if botDone != nil {
+		select {
+		case <-botDone:
+		case <-shutdownCtx.Done():
+			log.Warn("Timed out waiting for Telegram bot handlers to exit")
+		}
 	}
 
 	// Shutdown HTTP server

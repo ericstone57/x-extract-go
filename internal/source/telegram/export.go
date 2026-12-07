@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 // TelegramExportData represents the structure of tdl chat export JSON.
@@ -207,8 +207,7 @@ func (d *Source) exportAndCacheChannel(ctx context.Context, channel string, skip
 		"-o", tempFile,
 	)
 
-	cmd := exec.CommandContext(ctx, d.config.TDLBinary, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := source.RunCommand(ctx, d.toolsDir(), d.config.TDLBinary, args...)
 	if err != nil {
 		return fmt.Errorf("failed to export channel: %w, output: %s", err, string(output))
 	}
@@ -325,8 +324,7 @@ func (d *Source) exportMessageFromTelegram(ctx context.Context, channel, message
 		"-o", tempFile,
 	)
 
-	cmd := exec.CommandContext(ctx, d.config.TDLBinary, args...)
-	output, err := cmd.CombinedOutput()
+	output, err := source.RunCommand(ctx, d.toolsDir(), d.config.TDLBinary, args...)
 	if err != nil {
 		return nil, fmt.Errorf("tdl export [%s]: %w — %s", rangeArg, err, string(output))
 	}

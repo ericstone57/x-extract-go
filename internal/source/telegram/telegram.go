@@ -138,6 +138,13 @@ func (d *Source) tdlBaseArgs() []string {
 	}
 }
 
+func (d *Source) toolsDir() string {
+	if filepath.IsAbs(d.config.TDLBinary) {
+		return filepath.Dir(d.config.TDLBinary)
+	}
+	return ""
+}
+
 // buildTDLCommand builds the tdl command with appropriate flags.
 func (d *Source) buildTDLCommand(download *domain.Download, tempDir string) []string {
 	args := append(d.tdlBaseArgs(),

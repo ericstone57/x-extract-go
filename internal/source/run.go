@@ -199,6 +199,17 @@ func (j *Job) Exec(ctx context.Context, onLine func(line string), name string, a
 	return cmd.Wait()
 }
 
+// RunCommand executes an auxiliary tool command (such as tdl chat export/ls)
+// with the same process-group cleanup, WaitDelay, and isolated tool PATH used
+// by Job.Exec, returning its combined output.
+func RunCommand(ctx context.Context, toolsDir, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = toolEnv(toolsDir)
+	killTree(cmd)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.CombinedOutput()
+}
+
 // systemPath holds the operating system's own program folders. Tools see
 // these after the tools folder and nothing else from the server's PATH, so
 // yt-dlp and gallery-dl use x-extract's ffmpeg, never a Homebrew one.
