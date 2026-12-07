@@ -82,7 +82,7 @@ type backfillScan struct {
 }
 
 func (i *EagleImporter) scan() (*backfillScan, error) {
-	tasks, err := i.repo.FindAll(nil)
+	tasks, err := i.repo.FindAll(domain.DownloadFilter{})
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}

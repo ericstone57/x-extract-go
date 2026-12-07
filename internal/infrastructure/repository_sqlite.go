@@ -289,15 +289,19 @@ func (r *SQLiteDownloadRepository) SaveClaimed(download *domain.Download) error 
 	return r.published(err, events.Changed(download))
 }
 
-// FindAll finds all downloads with optional filters
-func (r *SQLiteDownloadRepository) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
+// FindAll finds all downloads matching filter.
+func (r *SQLiteDownloadRepository) FindAll(filter domain.DownloadFilter) ([]*domain.Download, error) {
 	var downloads []*domain.Download
 	query := r.db
-
-	for key, value := range filters {
-		query = query.Where(fmt.Sprintf("%s = ?", key), value)
+	if filter.Status != "" {
+		query = query.Where("status = ?", filter.Status)
 	}
-
+	if filter.Platform != "" {
+		query = query.Where("platform = ?", filter.Platform)
+	}
+	if filter.URL != "" {
+		query = query.Where("url = ?", filter.URL)
+	}
 	err := query.Order("created_at DESC").Find(&downloads).Error
 	return downloads, err
 }

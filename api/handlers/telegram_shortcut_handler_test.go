@@ -75,7 +75,7 @@ func TestTelegramShortcutSendMessageQueuesAndForwards(t *testing.T) {
 	require.Equal(t, domain.PlatformX, response.Queued[0].Platform)
 	require.Equal(t, "false", forwardedForm.Get("disable_web_page_preview"))
 
-	downloads, err := repo.FindAll(map[string]interface{}{})
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
 	require.NoError(t, err)
 	require.Len(t, downloads, 1)
 	require.Equal(t, "https://x.com/user/status/123", downloads[0].URL)
@@ -109,7 +109,7 @@ func TestTelegramShortcutSendMessageRejectsWrongToken(t *testing.T) {
 
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 
-	downloads, err := repo.FindAll(map[string]interface{}{})
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
 	require.NoError(t, err)
 	require.Empty(t, downloads)
 }

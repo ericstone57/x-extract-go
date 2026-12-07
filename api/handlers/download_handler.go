@@ -68,7 +68,12 @@ func (h *DownloadHandler) GetDownload(c *gin.Context) {
 
 	download, err := h.queueMgr.GetDownload(id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "download not found"})
+		if errors.Is(err, domain.ErrNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "download not found"})
+			return
+		}
+		h.logger.Error("Failed to load download", slog.String("id", id), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -84,17 +89,12 @@ func (h *DownloadHandler) GetDownload(c *gin.Context) {
 
 // ListDownloads handles GET /api/downloads
 func (h *DownloadHandler) ListDownloads(c *gin.Context) {
-	// Parse query parameters for filtering
-	filters := make(map[string]interface{})
-
-	if status := c.Query("status"); status != "" {
-		filters["status"] = status
-	}
-	if platform := c.Query("platform"); platform != "" {
-		filters["platform"] = platform
+	filter := domain.DownloadFilter{
+		Status:   domain.DownloadStatus(c.Query("status")),
+		Platform: domain.Platform(c.Query("platform")),
 	}
 
-	downloads, err := h.queueMgr.ListDownloads(filters)
+	downloads, err := h.queueMgr.ListDownloads(filter)
 	if err != nil {
 		h.logger.Error("Failed to list downloads", slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -116,13 +116,25 @@ func (h *DownloadHandler) GetStats(c *gin.Context) {
 	c.JSON(http.StatusOK, stats)
 }
 
+// writeTaskActionError maps domain task errors to appropriate HTTP status codes.
+func (h *DownloadHandler) writeTaskActionError(c *gin.Context, action, id string, err error) {
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, domain.ErrInvalidState):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	default:
+		h.logger.Error("Failed to "+action+" download", slog.String("id", id), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	}
+}
+
 // CancelDownload handles POST /api/downloads/:id/cancel
 func (h *DownloadHandler) CancelDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.downloadMgr.CancelDownload(id); err != nil {
-		h.logger.Error("Failed to cancel download", slog.String("id", id), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		h.writeTaskActionError(c, "cancel", id, err)
 		return
 	}
 
@@ -134,8 +146,7 @@ func (h *DownloadHandler) RetryDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.downloadMgr.RetryDownload(c.Request.Context(), id); err != nil {
-		h.logger.Error("Failed to retry download", slog.String("id", id), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		h.writeTaskActionError(c, "retry", id, err)
 		return
 	}
 
@@ -147,8 +158,7 @@ func (h *DownloadHandler) DeleteDownload(c *gin.Context) {
 	id := c.Param("id")
 
 	if err := h.queueMgr.DeleteDownload(id); err != nil {
-		h.logger.Error("Failed to delete download", slog.String("id", id), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		h.writeTaskActionError(c, "delete", id, err)
 		return
 	}
 

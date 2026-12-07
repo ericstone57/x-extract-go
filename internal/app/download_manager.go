@@ -255,9 +255,12 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 	if err != nil {
 		return fmt.Errorf("download not found: %w", err)
 	}
+	if download == nil {
+		return fmt.Errorf("%w: %s", domain.ErrNotFound, id)
+	}
 
 	if download.IsTerminal() {
-		return fmt.Errorf("download already in terminal state: %s", download.Status)
+		return fmt.Errorf("%w: download already in terminal state: %s", domain.ErrInvalidState, download.Status)
 	}
 
 	// Conditional, so a task that completed a moment ago stays completed.
@@ -266,7 +269,7 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 		return fmt.Errorf("failed to update download: %w", err)
 	}
 	if !changed {
-		return fmt.Errorf("download already finished")
+		return fmt.Errorf("%w: download already finished", domain.ErrInvalidState)
 	}
 
 	// Kill the subprocess if it is actively running.
@@ -274,7 +277,9 @@ func (dm *DownloadManager) CancelDownload(id string) error {
 		cancelFn.(context.CancelFunc)()
 	}
 
-	dm.logger.Info("Download cancelled", slog.String("id", id))
+	if dm.logger != nil {
+		dm.logger.Info("Download cancelled", slog.String("id", id))
+	}
 	return nil
 }
 
@@ -285,18 +290,18 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 		return fmt.Errorf("download not found: %w", err)
 	}
 	if download == nil {
-		return fmt.Errorf("download not found: %s", id)
+		return fmt.Errorf("%w: %s", domain.ErrNotFound, id)
 	}
 
 	// Allow retry for failed or cancelled downloads
 	if download.Status == domain.StatusQueued {
-		return fmt.Errorf("download is already queued: %s", download.Status)
+		return fmt.Errorf("%w: download is already queued: %s", domain.ErrInvalidState, download.Status)
 	}
 	if download.Status == domain.StatusProcessing {
-		return fmt.Errorf("download is currently processing: %s", download.Status)
+		return fmt.Errorf("%w: download is currently processing: %s", domain.ErrInvalidState, download.Status)
 	}
 	if download.Status == domain.StatusCompleted {
-		return fmt.Errorf("download is already completed: %s", download.Status)
+		return fmt.Errorf("%w: download is already completed: %s", domain.ErrInvalidState, download.Status)
 	}
 
 	metadata := preserveRetryMetadata(download.Metadata)

@@ -9,6 +9,17 @@ var ErrNotClaimed = errors.New("task is no longer claimed by this run")
 // ErrNotFound means no task has the requested ID.
 var ErrNotFound = errors.New("download not found")
 
+// ErrInvalidState means an action is not allowed for the task's current status.
+var ErrInvalidState = errors.New("invalid download state")
+
+// DownloadFilter specifies typed predicates for DownloadRepository.FindAll.
+// Zero fields are ignored.
+type DownloadFilter struct {
+	Status   DownloadStatus
+	Platform Platform
+	URL      string
+}
+
 // DownloadRepository defines the interface for download persistence
 type DownloadRepository interface {
 	// Create creates a new download
@@ -44,8 +55,8 @@ type DownloadRepository interface {
 	// already, in one conditional write, and reports whether it changed.
 	Cancel(id string) (bool, error)
 
-	// FindAll finds all downloads with optional filters
-	FindAll(filters map[string]interface{}) ([]*Download, error)
+	// FindAll finds all downloads matching filter.
+	FindAll(filter DownloadFilter) ([]*Download, error)
 
 	// Count returns the total number of downloads
 	Count() (int64, error)

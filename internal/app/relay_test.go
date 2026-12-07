@@ -123,7 +123,7 @@ func TestRelayRenewsLeasesAndHonoursRemoteCancel(t *testing.T) {
 
 	var local *domain.Download
 	require.Eventually(t, func() bool {
-		all, _ := repo.FindAll(map[string]interface{}{"url": "https://example.com/slow"})
+		all, _ := repo.FindAll(domain.DownloadFilter{URL: "https://example.com/slow"})
 		if len(all) == 1 {
 			local = all[0]
 		}

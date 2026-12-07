@@ -312,9 +312,9 @@ func (qm *QueueManager) GetDownload(id string) (*domain.Download, error) {
 	return qm.repo.FindByID(id)
 }
 
-// ListDownloads lists all downloads with optional filters
-func (qm *QueueManager) ListDownloads(filters map[string]interface{}) ([]*domain.Download, error) {
-	return qm.repo.FindAll(filters)
+// ListDownloads lists all downloads matching filter.
+func (qm *QueueManager) ListDownloads(filter domain.DownloadFilter) ([]*domain.Download, error) {
+	return qm.repo.FindAll(filter)
 }
 
 // GetStats returns queue statistics
@@ -329,10 +329,13 @@ func (qm *QueueManager) DeleteDownload(id string) error {
 	if err != nil {
 		return fmt.Errorf("download not found: %w", err)
 	}
+	if download == nil {
+		return fmt.Errorf("%w: %s", domain.ErrNotFound, id)
+	}
 
 	// Don't allow deletion of processing downloads
 	if download.Status == domain.StatusProcessing {
-		return fmt.Errorf("cannot delete download in processing state")
+		return fmt.Errorf("%w: cannot delete download in processing state", domain.ErrInvalidState)
 	}
 
 	if err := qm.repo.Delete(id); err != nil {

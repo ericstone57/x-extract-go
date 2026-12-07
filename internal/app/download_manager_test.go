@@ -64,7 +64,7 @@ func (m *mockDownloadManagerRepo) Cancel(id string) (bool, error) {
 	return true, nil
 }
 
-func (m *mockDownloadManagerRepo) FindAll(filters map[string]interface{}) ([]*domain.Download, error) {
+func (m *mockDownloadManagerRepo) FindAll(filter domain.DownloadFilter) ([]*domain.Download, error) {
 	return nil, nil
 }
 

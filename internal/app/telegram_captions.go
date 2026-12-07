@@ -81,7 +81,7 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		result.Sidecars = append(result.Sidecars, name)
 	}
 
-	downloads, err := dm.repo.FindAll(map[string]interface{}{"platform": domain.PlatformTelegram, "status": domain.StatusCompleted})
+	downloads, err := dm.repo.FindAll(domain.DownloadFilter{Platform: domain.PlatformTelegram, Status: domain.StatusCompleted})
 	if err != nil {
 		return nil, fmt.Errorf("list Telegram tasks: %w", err)
 	}
