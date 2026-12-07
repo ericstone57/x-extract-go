@@ -1,20 +1,18 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
 )
 
 const botPageSize = 6
@@ -152,38 +150,21 @@ func (b *TelegramBotController) refreshPanel(ctx context.Context, chatID int64) 
 	return b.publishPanel(ctx, p, false)
 }
 func (b *TelegramBotController) panelRequest(ctx context.Context, method string, payload map[string]interface{}) (int64, error) {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return 0, err
-	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, b.apiURL(method), bytes.NewReader(data))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("Telegram request could not be completed")
-	}
-	defer resp.Body.Close()
-	var result struct {
-		OK          bool            `json:"ok"`
-		Code        int             `json:"error_code"`
-		Description string          `json:"description"`
-		Result      json.RawMessage `json:"result"`
-	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return 0, fmt.Errorf("Telegram returned an unreadable response")
-	}
-	if !result.OK || resp.StatusCode >= 400 {
-		return 0, &telegramAPIError{result.Code, result.Description}
-	}
 	var message struct {
 		ID int64 `json:"message_id"`
 	}
-	_ = json.Unmarshal(result.Result, &message)
+	if err := b.botAPI().CallJSON(callCtx, method, payload, &message); err != nil {
+		var apiErr *telegrambot.APIError
+		if errors.As(err, &apiErr) {
+			if apiErr.Code == 0 && apiErr.Description == "unreadable response" {
+				return 0, fmt.Errorf("Telegram returned an unreadable response")
+			}
+			return 0, &telegramAPIError{apiErr.Code, apiErr.Description}
+		}
+		return 0, fmt.Errorf("Telegram request could not be completed")
+	}
 	return message.ID, nil
 }
 func (b *TelegramBotController) publishPanel(ctx context.Context, p *botPanelRuntime, allowCreate bool) error {

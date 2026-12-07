@@ -5,16 +5,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
 )
 
 // FileHandler serves completed download files through scoped remote endpoints.
@@ -22,6 +20,7 @@ type FileHandler struct {
 	queueMgr     *app.QueueManager
 	fileManifest *app.FileManifestService
 	remoteConfig *domain.RemoteConfig
+	telegramAPI  *telegrambot.Client
 	logger       *slog.Logger
 }
 
@@ -37,10 +36,15 @@ func NewFileHandler(
 	fileManifest := app.NewFileManifestService(completedDir, incomingDir)
 	fileManifest.ImportedSubdir = eagleConfig.ImportedSubdir
 	fileManifest.SetEagleAPI(eagleConfig.APIEndpoint, eagleConfig.APIToken)
+	var tg *telegrambot.Client
+	if remoteConfig != nil {
+		tg = telegrambot.NewClient(remoteConfig.TelegramBotToken, &http.Client{Timeout: 5 * time.Minute})
+	}
 	return &FileHandler{
 		queueMgr:     queueMgr,
 		fileManifest: fileManifest,
 		remoteConfig: remoteConfig,
+		telegramAPI:  tg,
 		logger:       logger,
 	}
 }
@@ -220,65 +224,17 @@ func (h *FileHandler) sendFilesToTelegram(ctx context.Context, files []domain.Do
 }
 
 func (h *FileHandler) sendTelegramDocument(ctx context.Context, file domain.DownloadFile) error {
-	pr, pw := io.Pipe()
-	writer := multipart.NewWriter(pw)
-	errChan := make(chan error, 1)
-
-	go func() {
-		defer close(errChan)
-		defer pw.Close()
-		defer writer.Close()
-
-		if err := writer.WriteField("chat_id", h.sendChatID()); err != nil {
-			errChan <- err
-			return
-		}
-		if err := writer.WriteField("caption", file.Name); err != nil {
-			errChan <- err
-			return
-		}
-
-		part, err := writer.CreateFormFile("document", file.Name)
-		if err != nil {
-			errChan <- err
-			return
-		}
-
-		input, err := os.Open(file.Path)
-		if err != nil {
-			errChan <- err
-			return
-		}
-		defer input.Close()
-
-		if _, err := io.Copy(part, input); err != nil {
-			errChan <- err
-			return
-		}
-	}()
-
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendDocument", h.remoteConfig.TelegramBotToken)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, pr)
-	if err != nil {
-		return err
+	client := h.telegramAPI
+	if client == nil {
+		client = telegrambot.NewClient(h.remoteConfig.TelegramBotToken, &http.Client{Timeout: 5 * time.Minute})
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
+	if err := client.SendDocument(ctx, telegrambot.DocumentRequest{
+		ChatID:   h.sendChatID(),
+		FilePath: file.Path,
+		FileName: file.Name,
+		Caption:  file.Name,
+	}); err != nil {
+		return fmt.Errorf("telegram send failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if writeErr := <-errChan; writeErr != nil {
-		return writeErr
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("telegram send failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-
 	return nil
 }

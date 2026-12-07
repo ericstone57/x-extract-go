@@ -1,14 +1,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +17,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
 )
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
@@ -315,6 +313,10 @@ func (b *TelegramBotController) followTaskEvents(ctx context.Context) {
 	}
 }
 
+func (b *TelegramBotController) botAPI() *telegrambot.Client {
+	return telegrambot.NewClient(b.config.TelegramBotToken, b.client)
+}
+
 func (b *TelegramBotController) getUpdates(ctx context.Context) ([]telegramUpdate, error) {
 	values := url.Values{}
 	if b.offset > 0 {
@@ -327,26 +329,11 @@ func (b *TelegramBotController) getUpdates(ctx context.Context) ([]telegramUpdat
 	values.Set("timeout", strconv.Itoa(int(timeout.Seconds())))
 	values.Set("allowed_updates", `["message","callback_query"]`)
 
-	endpoint := b.apiURL("getUpdates") + "?" + values.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
+	var updates []telegramUpdate
+	if err := b.botAPI().Get(ctx, "getUpdates", values, &updates); err != nil {
+		return nil, fmt.Errorf("telegram getUpdates failed: %w", err)
 	}
-
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	var response telegramUpdatesResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return nil, err
-	}
-	if !response.OK {
-		return nil, fmt.Errorf("telegram getUpdates failed: %s", response.Description)
-	}
-	return response.Result, nil
+	return updates, nil
 }
 
 func (b *TelegramBotController) answerCallbackQuery(ctx context.Context, callbackID string, text string, showAlert bool) error {
@@ -355,28 +342,14 @@ func (b *TelegramBotController) answerCallbackQuery(ctx context.Context, callbac
 		"text":              text,
 		"show_alert":        showAlert,
 	}
-	data, _ := json.Marshal(payload)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("answerCallbackQuery"), bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	return b.doTelegramRequest(req)
+	return b.botAPI().CallJSON(ctx, "answerCallbackQuery", payload, nil)
 }
 
 func (b *TelegramBotController) setBotCommands(ctx context.Context) error {
 	payload := map[string]interface{}{
 		"commands": botCommands(),
 	}
-	data, _ := json.Marshal(payload)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("setMyCommands"), bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	return b.doTelegramRequest(req)
+	return b.botAPI().CallJSON(ctx, "setMyCommands", payload, nil)
 }
 
 // sendDocument bounds both network and mounted-volume access. A stalled worker
@@ -405,90 +378,38 @@ func (b *TelegramBotController) sendDocument(ctx context.Context, chatID int64, 
 }
 
 func (b *TelegramBotController) uploadDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
-	input, err := os.Open(file.Path)
-	if err != nil {
-		return &botDeliveryError{Reason: "The original file could not be opened. Check that the Eagle drive is connected and readable.", Certain: true}
-	}
-	defer input.Close()
-	info, err := input.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size || !info.ModTime().Equal(file.ModifiedAt) {
-		return &botDeliveryError{Reason: "The file changed or is unreadable. Check available files again.", Certain: true}
-	}
-	if err := ctx.Err(); err != nil {
-		return &botDeliveryError{Reason: "File access timed out. Check the Eagle drive.", Certain: true}
-	}
-
-	// Buffer only multipart headers, not the media. A known Content-Length also
-	// avoids chunked uploads being rejected by proxies or the Telegram endpoint.
-	var header bytes.Buffer
-	writer := multipart.NewWriter(&header)
-	_ = writer.WriteField("chat_id", strconv.FormatInt(chatID, 10))
 	p := b.panel(chatID)
 	p.mu.Lock()
 	controlID := p.record.MessageID
 	p.mu.Unlock()
-	if controlID != 0 {
-		reply, _ := json.Marshal(map[string]interface{}{"message_id": controlID, "allow_sending_without_reply": true})
-		_ = writer.WriteField("reply_parameters", string(reply))
-	}
-	_ = writer.WriteField("caption", truncateText(file.Name, 250))
-	if _, err := writer.CreateFormFile("document", file.Name); err != nil {
-		return &botDeliveryError{Reason: "The file upload could not be prepared.", Certain: true}
-	}
-	prefix := append([]byte(nil), header.Bytes()...)
-	header.Reset()
-	_ = writer.Close()
-	suffix := header.Bytes()
-	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(input, info.Size()), bytes.NewReader(suffix))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.apiURL("sendDocument"), body)
-	if err != nil {
-		return &botDeliveryError{Reason: "The file upload could not be prepared.", Certain: true}
-	}
-	req.ContentLength = int64(len(prefix)+len(suffix)) + info.Size()
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := b.client.Do(req)
-	if err != nil {
-		// net/url errors embed the bot-token URL. Never return or log them raw.
-		return &botDeliveryError{Reason: "The connection to Telegram failed or file reading stopped. Check the network and Eagle drive."}
-	}
-	defer resp.Body.Close()
-	err = parseTelegramDeliveryResponse(resp)
-	if failure, ok := err.(*botDeliveryError); ok && b.config.TelegramBotToken != "" {
-		failure.Reason = strings.ReplaceAll(failure.Reason, b.config.TelegramBotToken, "[redacted]")
-	}
-	return err
-}
 
-func (b *TelegramBotController) doTelegramRequest(req *http.Request) error {
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return err
+	err := b.botAPI().SendDocument(ctx, telegrambot.DocumentRequest{
+		ChatID:           strconv.FormatInt(chatID, 10),
+		FilePath:         file.Path,
+		FileName:         file.Name,
+		Caption:          truncateText(file.Name, 250),
+		ReplyToMessageID: controlID,
+		ExpectSize:       file.Size,
+		ExpectModTime:    file.ModifiedAt,
+	})
+	if err == nil {
+		return nil
 	}
-	defer resp.Body.Close()
-	return parseTelegramResponse(resp)
-}
-
-func (b *TelegramBotController) apiURL(method string) string {
-	return fmt.Sprintf("https://api.telegram.org/bot%s/%s", b.config.TelegramBotToken, method)
-}
-
-func parseTelegramResponse(resp *http.Response) error {
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("telegram API failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return &botDeliveryError{Reason: "The original file could not be opened. Check that the Eagle drive is connected and readable.", Certain: true}
 	}
-
-	var response struct {
-		OK          bool   `json:"ok"`
-		Description string `json:"description"`
+	if errors.Is(err, telegrambot.ErrFileChanged) {
+		return &botDeliveryError{Reason: "The file changed or is unreadable. Check available files again.", Certain: true}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return err
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &botDeliveryError{Reason: "File access timed out. Check the Eagle drive.", Certain: true}
 	}
-	if !response.OK {
-		return fmt.Errorf("telegram API failed: %s", response.Description)
+	var apiErr *telegrambot.APIError
+	if errors.As(err, &apiErr) {
+		return deliveryErrorFromAPI(apiErr)
 	}
-	return nil
+	return &botDeliveryError{Reason: "The connection to Telegram failed or file reading stopped. Check the network and Eagle drive."}
 }
 
 // ExtractURLs returns the distinct http(s) links in text, without trailing
@@ -764,12 +685,6 @@ func formatBytes(bytes int64) string {
 		return fmt.Sprintf("%.0f %s", value, units[unit])
 	}
 	return fmt.Sprintf("%.1f %s", value, units[unit])
-}
-
-type telegramUpdatesResponse struct {
-	OK          bool             `json:"ok"`
-	Description string           `json:"description"`
-	Result      []telegramUpdate `json:"result"`
 }
 
 type telegramUpdate struct {

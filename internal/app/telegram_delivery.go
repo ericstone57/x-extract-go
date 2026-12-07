@@ -2,12 +2,11 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
+
+	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
 )
 
 func botFileLookupNotice(err error) string {
@@ -35,35 +34,23 @@ func botDeliveryNotice(sent int, err error) string {
 	return fmt.Sprintf("Confirmed %d files sent. Delivery could not be confirmed. Check received files before retrying.", sent)
 }
 
-func parseTelegramDeliveryResponse(resp *http.Response) error {
-	var response struct {
-		OK          bool   `json:"ok"`
-		Code        int    `json:"error_code"`
-		Description string `json:"description"`
-		Parameters  struct {
-			RetryAfter int `json:"retry_after"`
-		} `json:"parameters"`
-	}
-	err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&response)
-	if err == nil && response.OK && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	code := response.Code
+func deliveryErrorFromAPI(apiErr *telegrambot.APIError) error {
+	code := apiErr.Code
 	if code == 0 {
-		code = resp.StatusCode
+		code = apiErr.HTTPStatus
 	}
 	failure := &botDeliveryError{Reason: "Telegram returned an unreadable response."}
-	if err != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if apiErr.Code == 0 && apiErr.Description == "unreadable response" && apiErr.HTTPStatus >= 200 && apiErr.HTTPStatus < 300 {
 		return failure
 	}
 	failure.Certain = code >= 400 && code < 500
 	// Interpret known API errors; never echo arbitrary non-JSON proxy bodies.
-	description := strings.ToLower(response.Description)
+	description := strings.ToLower(apiErr.Description)
 	switch {
 	case code == 413 || strings.Contains(description, "file is too big") || strings.Contains(description, "request entity too large"):
 		failure.Reason = "Telegram rejected the file because it is too large. Open the original in Eagle."
 	case code == 429:
-		failure.Reason = fmt.Sprintf("Telegram is rate limiting uploads. Wait %d seconds before trying again.", response.Parameters.RetryAfter)
+		failure.Reason = fmt.Sprintf("Telegram is rate limiting uploads. Wait %d seconds before trying again.", apiErr.RetryAfter)
 	case code == 403:
 		failure.Reason = "Telegram refused this upload. Check that the bot can send documents in this chat."
 	case code == 401:
@@ -76,8 +63,8 @@ func parseTelegramDeliveryResponse(resp *http.Response) error {
 		failure.Reason = "Telegram could not find this chat. Open the bot and send /start."
 	default:
 		failure.Reason = fmt.Sprintf("Telegram rejected the upload (error %d).", code)
-		if response.Description != "" {
-			failure.Reason += " " + truncateText(strings.Join(strings.Fields(response.Description), " "), 180)
+		if apiErr.Description != "" && apiErr.Description != "unreadable response" {
+			failure.Reason += " " + truncateText(strings.Join(strings.Fields(apiErr.Description), " "), 180)
 		}
 	}
 	return failure

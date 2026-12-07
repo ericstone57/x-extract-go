@@ -3,9 +3,7 @@ package handlers
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
 )
 
 // TelegramShortcutHandler accepts Telegram Bot API-shaped sendMessage requests
@@ -121,35 +120,12 @@ func (h *TelegramShortcutHandler) queueLinksFromText(text string) ([]gin.H, []st
 }
 
 func (h *TelegramShortcutHandler) forwardSendMessage(ctx context.Context, token string, form url.Values) (map[string]interface{}, error) {
-	endpoint := strings.TrimRight(h.apiBaseURL, "/") + "/bot" + token + "/sendMessage"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
+	client := telegrambot.NewClient(token, h.client)
+	client.BaseURL = h.apiBaseURL
+	var result map[string]interface{}
+	if err := client.CallForm(ctx, "sendMessage", form, &result); err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-
-	var parsed map[string]interface{}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	if ok, _ := parsed["ok"].(bool); !ok {
-		return nil, fmt.Errorf("%v", parsed["description"])
-	}
-	result, _ := parsed["result"].(map[string]interface{})
 	return result, nil
 }
 
