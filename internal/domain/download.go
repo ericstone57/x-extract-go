@@ -49,6 +49,7 @@ type Download struct {
 	Platform     Platform        `json:"platform" gorm:"not null"`
 	Status       DownloadStatus  `json:"status" gorm:"not null;index"`
 	Mode         DownloadMode    `json:"mode" gorm:"default:default"`
+	Filters      string          `json:"filters,omitempty" gorm:"type:text"` // Optional source filter options (e.g. gallery-dl "key=value|key=value")
 	Priority     int             `json:"priority" gorm:"default:0;index"`
 	RetryCount   int             `json:"retry_count" gorm:"default:0"`
 	ErrorMessage string          `json:"error_message,omitempty"`
@@ -146,9 +147,31 @@ func ValidateMode(mode DownloadMode) bool {
 	return mode == ModeDefault || mode == ModeSingle || mode == ModeGroup
 }
 
-// MetadataKeyGalleryFilters is the JSON key used to store gallery-dl filter options
-// in Download.Metadata. QueueManager.Submit writes it; the gallery-dl source reads it.
+// MetadataKeyGalleryFilters is the legacy JSON key previously used to store
+// gallery-dl filter options in Download.Metadata. New tasks store Filters on
+// Download.Filters; EffectiveFilters falls back to this key for legacy rows.
 const MetadataKeyGalleryFilters = "gallerydl_filters"
+
+// EffectiveFilters returns Download.Filters, falling back to the legacy
+// Metadata[MetadataKeyGalleryFilters] value for rows created before the
+// dedicated column existed.
+func (d *Download) EffectiveFilters() string {
+	if d == nil {
+		return ""
+	}
+	if d.Filters != "" {
+		return d.Filters
+	}
+	if strings.TrimSpace(d.Metadata) == "" {
+		return ""
+	}
+	var data map[string]interface{}
+	if err := json.Unmarshal([]byte(d.Metadata), &data); err != nil {
+		return ""
+	}
+	filters, _ := data[MetadataKeyGalleryFilters].(string)
+	return filters
+}
 
 // ParseMetadata decodes Download.Metadata into a MediaMetadata struct,
 // returning a zero value when empty or malformed.

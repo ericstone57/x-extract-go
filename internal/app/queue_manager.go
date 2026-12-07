@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -274,13 +273,7 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 
 	// Create download
 	download := domain.NewDownload(url, platform, mode)
-
-	// Encode gallery-dl filters into Metadata for use by GalleryDownloader
-	if filters != "" {
-		meta := map[string]interface{}{domain.MetadataKeyGalleryFilters: filters}
-		data, _ := json.Marshal(meta)
-		download.Metadata = string(data)
-	}
+	download.Filters = filters
 
 	// Save to repository
 	if err := qm.repo.Create(download); err != nil {

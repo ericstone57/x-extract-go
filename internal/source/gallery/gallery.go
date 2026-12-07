@@ -119,7 +119,7 @@ func (s *Source) args(job *source.Job) []string {
 		args = append(args, "--cookies", cookie)
 	}
 	args = append(args, strings.Fields(s.config.ExtraParams)...)
-	args = append(args, filterArgs(source.TaskOption(job.Task, domain.MetadataKeyGalleryFilters))...)
+	args = append(args, filterArgs(job.Task.EffectiveFilters())...)
 	return append(args, job.Task.URL)
 }
 

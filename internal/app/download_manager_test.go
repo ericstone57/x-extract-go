@@ -131,20 +131,42 @@ func TestRetryDownload_ClearsStaleOutput(t *testing.T) {
 }
 
 func TestRetryDownload_PreservesGalleryFilters(t *testing.T) {
-	repo := newMockDownloadManagerRepo()
-	dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+	t.Run("column filters preserved and metadata cleared", func(t *testing.T) {
+		repo := newMockDownloadManagerRepo()
+		dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
 
-	download := &domain.Download{
-		ID:       "test-filters",
-		URL:      "https://x.com/user",
-		Status:   domain.StatusFailed,
-		Metadata: `{"gallerydl_filters":"retweets=false|replies=false","files":["/tmp/old.jpg"]}`,
-	}
-	repo.Create(download)
+		download := &domain.Download{
+			ID:       "test-filters",
+			URL:      "https://x.com/user",
+			Status:   domain.StatusFailed,
+			Filters:  "retweets=false|replies=false",
+			Metadata: `{"files":["/tmp/old.jpg"]}`,
+		}
+		repo.Create(download)
 
-	err := dm.RetryDownload(nil, "test-filters")
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"gallerydl_filters":"retweets=false|replies=false"}`, download.Metadata)
+		err := dm.RetryDownload(nil, "test-filters")
+		require.NoError(t, err)
+		assert.Equal(t, "retweets=false|replies=false", download.Filters)
+		assert.Empty(t, download.Metadata)
+	})
+
+	t.Run("legacy metadata filters migrated to Filters column", func(t *testing.T) {
+		repo := newMockDownloadManagerRepo()
+		dm := NewDownloadManager(repo, nil, &domain.DownloadConfig{MaxRetries: 3}, nil)
+
+		download := &domain.Download{
+			ID:       "test-legacy-filters",
+			URL:      "https://x.com/user",
+			Status:   domain.StatusFailed,
+			Metadata: `{"gallerydl_filters":"retweets=false|replies=false","files":["/tmp/old.jpg"]}`,
+		}
+		repo.Create(download)
+
+		err := dm.RetryDownload(nil, "test-legacy-filters")
+		require.NoError(t, err)
+		assert.Equal(t, "retweets=false|replies=false", download.Filters)
+		assert.Empty(t, download.Metadata)
+	})
 }
 
 func TestRetryDownload_Cancelled(t *testing.T) {

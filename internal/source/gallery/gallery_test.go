@@ -25,10 +25,7 @@ func fakeTool(t *testing.T, script string) string {
 
 func newJob(t *testing.T, rawURL, filters string) *source.Job {
 	task := domain.NewDownload(rawURL, domain.PlatformGallery, domain.ModeDefault)
-	if filters != "" {
-		data, _ := json.Marshal(map[string]string{domain.MetadataKeyGalleryFilters: filters})
-		task.Metadata = string(data)
-	}
+	task.Filters = filters
 	return &source.Job{Task: task, Dir: t.TempDir(), Log: &bytes.Buffer{}}
 }
 
@@ -45,6 +42,13 @@ func TestArgsPacingRetriesAndFilters(t *testing.T) {
 	}
 	// Known Twitter options first in declared order, then others sorted.
 	assert.Equal(t, []string{"-o", "videos=true", "-o", "retweets=false", "-o", "date-min=2024", "https://x.com/ojthick"}, args[len(args)-7:])
+
+	// Legacy tasks that stored filters in Metadata JSON still work.
+	legacyTask := domain.NewDownload("https://x.com/ojthick", domain.PlatformGallery, domain.ModeDefault)
+	data, _ := json.Marshal(map[string]string{domain.MetadataKeyGalleryFilters: "videos=true"})
+	legacyTask.Metadata = string(data)
+	legacyArgs := s.args(&source.Job{Task: legacyTask, Dir: t.TempDir(), Log: &bytes.Buffer{}})
+	assert.Equal(t, []string{"-o", "videos=true", "https://x.com/ojthick"}, legacyArgs[len(legacyArgs)-3:])
 }
 
 func TestArgsOptionalPacingCanBeDisabled(t *testing.T) {

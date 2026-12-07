@@ -138,6 +138,7 @@ func (r *SQLiteDownloadRepository) Update(download *domain.Download) error {
 func taskColumns(d *domain.Download) map[string]interface{} {
 	return map[string]interface{}{
 		"status":        d.Status,
+		"filters":       d.Filters,
 		"file_path":     d.FilePath,
 		"metadata":      d.Metadata,
 		"process_log":   d.ProcessLog,

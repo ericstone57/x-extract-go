@@ -61,7 +61,7 @@ func TestRunMovesFilesWritesSidecarsAndRecordsMetadata(t *testing.T) {
 		return &Result{Files: []string{a, b, kept}, Meta: &domain.MediaMetadata{Title: "Post"}}, nil
 	}}
 	task := domain.NewDownload("https://example.com/p/1", "test", domain.ModeDefault)
-	task.Metadata = `{"gallerydl_filters":"videos=true"}`
+	task.Filters = "videos=true"
 	// A sidecar left from an earlier download of b.jpg is replaced.
 	write(t, filepath.Join(d.Completed, "b.info.json"), `{"title":"stale"}`)
 
@@ -85,7 +85,7 @@ func TestRunMovesFilesWritesSidecarsAndRecordsMetadata(t *testing.T) {
 	assert.Equal(t, "test", record["platform"])
 	assert.Equal(t, task.URL, record["url"])
 	assert.Len(t, record["files"], 3)
-	assert.Equal(t, "videos=true", record[domain.MetadataKeyGalleryFilters])
+	assert.Equal(t, "videos=true", task.Filters)
 
 	log, err := os.ReadFile(filepath.Join(d.Logs, "dl-"+task.ID+".log"))
 	require.NoError(t, err)

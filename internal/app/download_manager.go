@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -154,6 +153,7 @@ func (dm *DownloadManager) Run(ctx context.Context, download *domain.Download) e
 			Tools:     dm.config.BinDirectory(),
 		})
 		if outcome != nil { // also set for partial downloads that still fail
+			download.Filters = download.EffectiveFilters()
 			download.FilePath = outcome.Files[0]
 			download.Metadata = outcome.Metadata
 		}
@@ -299,14 +299,15 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: download is already completed: %s", domain.ErrInvalidState, download.Status)
 	}
 
-	metadata := preserveRetryMetadata(download.Metadata)
+	// Preserve request filters (migrating any legacy metadata-encoded filters).
+	download.Filters = download.EffectiveFilters()
 
 	// Reset download state
 	download.Status = domain.StatusQueued
 	download.RetryCount = 0
 	download.ErrorMessage = ""
 	download.FilePath = ""
-	download.Metadata = metadata
+	download.Metadata = ""
 	download.ProcessLog = ""
 	download.StartedAt = nil
 	download.CompletedAt = nil
@@ -320,27 +321,4 @@ func (dm *DownloadManager) RetryDownload(ctx context.Context, id string) error {
 		dm.logger.Info("Download queued for retry", slog.String("id", id))
 	}
 	return nil
-}
-
-func preserveRetryMetadata(metadata string) string {
-	if metadata == "" {
-		return ""
-	}
-
-	var data map[string]interface{}
-	if err := json.Unmarshal([]byte(metadata), &data); err != nil {
-		return ""
-	}
-
-	filters, ok := data[domain.MetadataKeyGalleryFilters]
-	if !ok {
-		return ""
-	}
-
-	preserved := map[string]interface{}{domain.MetadataKeyGalleryFilters: filters}
-	encoded, err := json.Marshal(preserved)
-	if err != nil {
-		return ""
-	}
-	return string(encoded)
 }

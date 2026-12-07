@@ -120,25 +120,11 @@ func finish(src Source, task *domain.Download, dir, completed string, res *Resul
 		}
 	}
 
-	record := meta.ToMap()
-	if filters := TaskOption(task, domain.MetadataKeyGalleryFilters); filters != "" {
-		record[domain.MetadataKeyGalleryFilters] = filters // keep the request options for retries
-	}
-	data, err := json.Marshal(record)
+	data, err := json.Marshal(meta.ToMap())
 	if err != nil {
 		return nil, fmt.Errorf("encode metadata: %w", err)
 	}
 	return &Outcome{Files: files, Metadata: string(data)}, nil
-}
-
-// TaskOption reads a string option stored in the task's metadata JSON.
-func TaskOption(task *domain.Download, key string) string {
-	var data map[string]interface{}
-	if task.Metadata == "" || json.Unmarshal([]byte(task.Metadata), &data) != nil {
-		return ""
-	}
-	value, _ := data[key].(string)
-	return value
 }
 
 // Exec runs a tool, appending the command line and its output to the job
