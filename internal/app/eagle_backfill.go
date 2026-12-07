@@ -121,7 +121,7 @@ func (i *EagleImporter) classify(s *backfillScan, task *domain.Download) *Pendin
 	if task.Status != domain.StatusCompleted {
 		return nil
 	}
-	if state := task.Eagle; state != nil && (len(state.Items) > 0 || state.ImportStatus != "failed") {
+	if state := task.Eagle; state != nil && (len(state.Items) > 0 || state.ImportStatus != domain.EagleImportFailed) {
 		return nil
 	}
 	files := i.filesInCompletedDir(task)
@@ -442,7 +442,7 @@ func (i *EagleImporter) linkExisting(ctx context.Context, task *domain.Download)
 func (i *EagleImporter) linkShared(ctx context.Context, s *backfillScan, task *domain.Download, files []string) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	state := &domain.EagleTaskState{ImportStatus: "linked", Items: []domain.EagleTaskItem{}}
+	state := &domain.EagleTaskState{ImportStatus: domain.EagleImportLinked, Items: []domain.EagleTaskItem{}}
 	for index, f := range files {
 		r := s.recorded[filepath.Base(f)]
 		if index == 0 {
@@ -460,9 +460,9 @@ func (i *EagleImporter) linkShared(ctx context.Context, s *backfillScan, task *d
 		if item.IsDeleted {
 			return fmt.Errorf("Eagle item %s (from task %s) is missing; restore it or import this task by hand", r.item.ItemID, r.taskID)
 		}
-		link := domain.EagleTaskItem{ItemID: r.item.ItemID, FilePath: f, ImportStatus: "linked", CaptionStatus: "unknown"}
+		link := domain.EagleTaskItem{ItemID: r.item.ItemID, FilePath: f, ImportStatus: domain.EagleImportLinked, CaptionStatus: domain.EagleCaptionUnknown}
 		if item.Annotation == "" {
-			link.CaptionStatus = "missing"
+			link.CaptionStatus = domain.EagleCaptionMissing
 		}
 		state.Items = append(state.Items, link)
 	}
@@ -535,21 +535,8 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 			aligned = 0
 		}
 	}
-	for index, item := range items[:aligned] {
-		if _, ok := i.verifyImport(ctx, ids[index], item.Path, importLog); !ok {
-			failed++
-			if importLog != nil {
-				importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])
-			}
-			continue
-		}
-		imported++
-		if importLog != nil {
-			importLog.Logf("Imported %s as %s", filepath.Base(item.Path), ids[index])
-		}
-		if importedDir != "" {
-			moveImportedFileSet(item.Path, importedDir, importLog)
-		}
+	if aligned > 0 {
+		imported, failed, _ = i.verifyAndMoveBatch(ctx, items[:aligned], ids[:aligned], importedDir, importLog, nil)
 	}
 	if importLog != nil {
 		_ = importLog.Close(imported, failed)

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,27 +49,27 @@ func captionHash(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]
 
 func summarizeEagleCaptions(state *domain.EagleTaskState) {
 	if len(state.Items) == 0 {
-		state.CaptionStatus = "unknown"
+		state.CaptionStatus = domain.EagleCaptionUnknown
 		return
 	}
 	synced, missing := 0, 0
 	for _, item := range state.Items {
-		if item.CaptionStatus == "synced" {
+		if item.CaptionStatus == domain.EagleCaptionSynced {
 			synced++
 		}
-		if item.CaptionStatus == "missing" {
+		if item.CaptionStatus == domain.EagleCaptionMissing {
 			missing++
 		}
 	}
 	switch {
 	case synced == len(state.Items):
-		state.CaptionStatus = "synced"
+		state.CaptionStatus = domain.EagleCaptionSynced
 	case missing == len(state.Items):
-		state.CaptionStatus = "missing"
+		state.CaptionStatus = domain.EagleCaptionMissing
 	case synced > 0:
-		state.CaptionStatus = "partial"
+		state.CaptionStatus = domain.EagleCaptionPartial
 	default:
-		state.CaptionStatus = "needs_attention"
+		state.CaptionStatus = domain.EagleCaptionNeedsAttention
 	}
 }
 
@@ -133,11 +132,11 @@ func (i *EagleImporter) trackedCaptionItems(ctx context.Context, download *domai
 		return nil, err
 	}
 	paths := i.recoverImportPaths(download)
-	state := &domain.EagleTaskState{Library: library, ImportStatus: "linked", CaptionStatus: "unknown", Items: []domain.EagleTaskItem{}}
+	state := &domain.EagleTaskState{Library: library, ImportStatus: domain.EagleImportLinked, CaptionStatus: domain.EagleCaptionUnknown, Items: []domain.EagleTaskItem{}}
 	for _, item := range items {
-		link := domain.EagleTaskItem{ItemID: item.ID, FilePath: paths[item.ID], ImportStatus: "linked", CaptionStatus: "unknown"}
+		link := domain.EagleTaskItem{ItemID: item.ID, FilePath: paths[item.ID], ImportStatus: domain.EagleImportLinked, CaptionStatus: domain.EagleCaptionUnknown}
 		if item.Annotation == "" {
-			link.CaptionStatus = "missing"
+			link.CaptionStatus = domain.EagleCaptionMissing
 		}
 		state.Items = append(state.Items, link)
 	}
@@ -179,30 +178,27 @@ func (dm *DownloadManager) LinkEagleItems(ctx context.Context, id string) (*doma
 		return nil, err
 	}
 	// A checked link confirms item existence, not a historical import time.
-	var meta domain.MediaMetadata
-	if download.Metadata != "" {
-		_ = json.Unmarshal([]byte(download.Metadata), &meta)
-	}
+	meta := download.ParseMetadata()
 	for index, item := range items {
 		link := &download.Eagle.Items[index]
-		if link.ImportStatus == "pending" {
-			link.ImportStatus = "linked"
+		if link.ImportStatus == domain.EagleImportPending {
+			link.ImportStatus = domain.EagleImportLinked
 		}
 		if item.Annotation == "" {
-			link.CaptionStatus = "missing"
+			link.CaptionStatus = domain.EagleCaptionMissing
 			link.CaptionSyncedAt = nil
 		} else if meta.Description != "" && item.Annotation == meta.Description {
 			now := time.Now()
-			link.CaptionStatus = "synced"
+			link.CaptionStatus = domain.EagleCaptionSynced
 			link.CaptionHash = captionHash(item.Annotation)
 			link.CaptionSyncedAt = &now
 		} else {
-			link.CaptionStatus = "unknown"
+			link.CaptionStatus = domain.EagleCaptionUnknown
 			link.CaptionSyncedAt = nil
 		}
 	}
-	if download.Eagle.ImportStatus == "importing" || download.Eagle.ImportStatus == "failed" || download.Eagle.ImportStatus == "partial" {
-		download.Eagle.ImportStatus = "linked"
+	if download.Eagle.ImportStatus == domain.EagleImportImporting || download.Eagle.ImportStatus == domain.EagleImportFailed || download.Eagle.ImportStatus == domain.EagleImportPartial {
+		download.Eagle.ImportStatus = domain.EagleImportLinked
 	}
 	download.Eagle.ImportError = ""
 	download.Eagle.CaptionError = ""

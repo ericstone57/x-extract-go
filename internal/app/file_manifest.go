@@ -154,18 +154,7 @@ func (s *FileManifestService) fileCandidates(download *domain.Download) []string
 	if download.FilePath != "" {
 		candidates = append(candidates, download.FilePath)
 	}
-
-	if download.Metadata == "" {
-		return candidates
-	}
-
-	var metadata struct {
-		Files []string `json:"files"`
-	}
-	if err := json.Unmarshal([]byte(download.Metadata), &metadata); err != nil {
-		return candidates
-	}
-	candidates = append(candidates, metadata.Files...)
+	candidates = append(candidates, download.ParseMetadata().Files...)
 	return candidates
 }
 

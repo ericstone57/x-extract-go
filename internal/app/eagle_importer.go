@@ -117,22 +117,22 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 	if download.Eagle != nil && len(download.Eagle.Items) > 0 {
 		return fmt.Errorf("this task already has saved Eagle item IDs; check its Eagle link instead of importing duplicates")
 	}
-	download.Eagle = &domain.EagleTaskState{ImportStatus: "importing", CaptionStatus: "unknown", Items: []domain.EagleTaskItem{}}
+	download.Eagle = &domain.EagleTaskState{ImportStatus: domain.EagleImportImporting, CaptionStatus: domain.EagleCaptionUnknown, Items: []domain.EagleTaskItem{}}
 	if err := i.saveEagleState(download); err != nil {
 		return err
 	}
 	defer func() {
 		if returnErr != nil {
-			download.Eagle.ImportStatus = "failed"
+			download.Eagle.ImportStatus = domain.EagleImportFailed
 			for _, item := range download.Eagle.Items {
-				if item.ImportStatus == "imported" {
-					download.Eagle.ImportStatus = "partial"
+				if item.ImportStatus == domain.EagleImportImported {
+					download.Eagle.ImportStatus = domain.EagleImportPartial
 					break
 				}
 			}
 			download.Eagle.ImportError = returnErr.Error()
 		} else {
-			download.Eagle.ImportStatus = "imported"
+			download.Eagle.ImportStatus = domain.EagleImportImported
 			download.Eagle.ImportError = ""
 		}
 		summarizeEagleCaptions(download.Eagle)
@@ -201,7 +201,7 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 	}
 	// Save returned IDs immediately, even when verification later fails.
 	for index, id := range ids {
-		link := domain.EagleTaskItem{ItemID: id, ImportStatus: "pending", CaptionStatus: "unknown"}
+		link := domain.EagleTaskItem{ItemID: id, ImportStatus: domain.EagleImportPending, CaptionStatus: domain.EagleCaptionUnknown}
 		if index < aligned {
 			link.FilePath = items[index].Path
 		}
@@ -214,52 +214,27 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 		return err
 	}
 
-	imported := 0
-	failed := 0
-	importedDir := ""
-	if i.config.MoveOnSuccess {
-		importedDir = filepath.Join(i.completedDir, i.config.ImportedSubdir)
-		if err := os.MkdirAll(importedDir, 0755); err != nil {
-			if importLog != nil {
-				importLog.Logf("Failed to create imported dir, leaving files in place: %v", err)
-			}
-			importedDir = ""
-		}
-	}
-
+	importedDir := i.importedDirForMove()
 	// Check and move the files Eagle accepted, even if a later batch failed.
-	for index, item := range items[:aligned] {
-		if detail, ok := i.verifyImport(ctx, ids[index], item.Path, importLog); ok {
-			link := &download.Eagle.Items[index]
-			now := time.Now()
-			link.ImportStatus = "imported"
-			link.ImportedAt = &now
-			switch {
-			case detail.Annotation == "":
-				link.CaptionStatus = "missing"
-			case detail.Annotation == item.Annotation:
-				link.CaptionStatus = "synced"
-				link.CaptionHash = captionHash(item.Annotation)
-				link.CaptionSyncedAt = &now
-			default:
-				link.CaptionStatus = "unknown"
-			}
-			if err := i.saveEagleState(download); err != nil {
-				return err
-			}
-			imported++
-			if importLog != nil {
-				importLog.Logf("Imported %s as %s", filepath.Base(item.Path), ids[index])
-			}
-			if importedDir != "" {
-				moveImportedFileSet(item.Path, importedDir, importLog)
-			}
-			continue
+	imported, failed, verifyErr := i.verifyAndMoveBatch(ctx, items[:aligned], ids[:aligned], importedDir, importLog, func(index int, item *domain.EagleItem, detail eagle.Item) error {
+		link := &download.Eagle.Items[index]
+		now := time.Now()
+		link.ImportStatus = domain.EagleImportImported
+		link.ImportedAt = &now
+		switch {
+		case detail.Annotation == "":
+			link.CaptionStatus = domain.EagleCaptionMissing
+		case detail.Annotation == item.Annotation:
+			link.CaptionStatus = domain.EagleCaptionSynced
+			link.CaptionHash = captionHash(item.Annotation)
+			link.CaptionSyncedAt = &now
+		default:
+			link.CaptionStatus = domain.EagleCaptionUnknown
 		}
-		failed++
-		if importLog != nil {
-			importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])
-		}
+		return i.saveEagleState(download)
+	})
+	if verifyErr != nil {
+		return verifyErr
 	}
 	if err := i.requireLibrary(ctx, library); err != nil {
 		return err
@@ -415,6 +390,42 @@ func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePat
 			interval += time.Second
 		}
 	}
+}
+
+// verifyAndMoveBatch confirms each added item exists in Eagle, invokes onVerified
+// (when non-nil) to persist task state, logs the outcome, and moves the source
+// media and sidecars into importedDir when move_on_success is enabled.
+func (i *EagleImporter) verifyAndMoveBatch(
+	ctx context.Context,
+	items []*domain.EagleItem,
+	ids []string,
+	importedDir string,
+	importLog *infrastructure.ImportLogger,
+	onVerified func(index int, item *domain.EagleItem, detail eagle.Item) error,
+) (imported, failed int, err error) {
+	for index, item := range items {
+		detail, ok := i.verifyImport(ctx, ids[index], item.Path, importLog)
+		if !ok {
+			failed++
+			if importLog != nil {
+				importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])
+			}
+			continue
+		}
+		if onVerified != nil {
+			if err := onVerified(index, item, detail); err != nil {
+				return imported, failed, err
+			}
+		}
+		imported++
+		if importLog != nil {
+			importLog.Logf("Imported %s as %s", filepath.Base(item.Path), ids[index])
+		}
+		if importedDir != "" {
+			moveImportedFileSet(item.Path, importedDir, importLog)
+		}
+	}
+	return imported, failed, nil
 }
 
 func moveImportedFileSet(mediaPath, importedDir string, importLog *infrastructure.ImportLogger) {

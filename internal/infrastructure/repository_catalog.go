@@ -216,7 +216,7 @@ func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download, 
 				fid := recordID(d.ID, key)
 				receipt := domain.FileDestination{ID: recordID(fid, "eagle:"+d.Eagle.Library.Path+":"+item.ItemID), FileID: fid, Kind: "eagle", Name: d.Eagle.Library.Name, Location: d.Eagle.Library.Path, ExternalID: item.ItemID, Status: item.ImportStatus, ImportedAt: item.ImportedAt}
 				// A failed check must not replace the last successful verification time.
-				if d.Eagle.ImportError == "" && d.Eagle.CaptionError == "" && (item.ImportStatus == "linked" || item.ImportStatus == "imported") {
+				if d.Eagle.ImportError == "" && d.Eagle.CaptionError == "" && (item.ImportStatus == domain.EagleImportLinked || item.ImportStatus == domain.EagleImportImported) {
 					stamp := d.Eagle.CheckedAt
 					receipt.CheckedAt = &stamp
 				}
@@ -247,7 +247,13 @@ func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download, 
 	if d.Eagle != nil {
 		summary.CaptionStatus = d.Eagle.CaptionStatus
 		summary.ImportStatus = d.Eagle.ImportStatus
-		summary.NeedsAttention = summary.NeedsAttention || d.Eagle.ImportStatus == "failed" || d.Eagle.ImportStatus == "partial" || d.Eagle.CaptionStatus == "missing" || d.Eagle.CaptionStatus == "failed" || d.Eagle.CaptionStatus == "needs_attention" || d.Eagle.CaptionStatus == "partial"
+		summary.NeedsAttention = summary.NeedsAttention ||
+			d.Eagle.ImportStatus == domain.EagleImportFailed ||
+			d.Eagle.ImportStatus == domain.EagleImportPartial ||
+			d.Eagle.CaptionStatus == domain.EagleCaptionMissing ||
+			d.Eagle.CaptionStatus == domain.EagleCaptionFailed ||
+			d.Eagle.CaptionStatus == domain.EagleCaptionNeedsAttention ||
+			d.Eagle.CaptionStatus == domain.EagleCaptionPartial
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"url", "platform", "title", "status", "file_count", "destination", "caption_status", "import_status", "needs_attention", "search_text", "updated_at"})}).Create(&summary).Error
 }

@@ -74,7 +74,7 @@ func (h *ThumbnailHandler) Thumbnail(c *gin.Context) {
 	}
 	var destinations []domain.FileDestination
 	for _, d := range page.Items[0].Destinations {
-		if d.Kind == "eagle" && eagleThumbnailID.MatchString(d.ExternalID) && filepath.IsAbs(d.Location) && (d.Status == "linked" || d.Status == "imported") {
+		if d.Kind == "eagle" && eagleThumbnailID.MatchString(d.ExternalID) && filepath.IsAbs(d.Location) && (d.Status == domain.EagleImportLinked || d.Status == domain.EagleImportImported) {
 			destinations = append(destinations, d)
 		}
 	}

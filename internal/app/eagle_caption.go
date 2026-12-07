@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -111,7 +110,7 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 			return
 		}
 		if returnErr != nil {
-			download.Eagle.CaptionStatus = "failed"
+			download.Eagle.CaptionStatus = domain.EagleCaptionFailed
 			download.Eagle.CaptionError = returnErr.Error()
 		} else {
 			summarizeEagleCaptions(download.Eagle)
@@ -125,12 +124,7 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 	if err != nil {
 		return result, err
 	}
-	var previous struct {
-		Description string `json:"description"`
-	}
-	if download.Metadata != "" {
-		_ = json.Unmarshal([]byte(download.Metadata), &previous)
-	}
+	previous := download.ParseMetadata()
 	for index, original := range items {
 		link := &download.Eagle.Items[index]
 		current, err := i.captionItem(ctx, original.ID)
@@ -138,13 +132,13 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 			return result, fmt.Errorf("Eagle updated %d items before an error; retry to finish: %w", result.Updated, err)
 		}
 		if current.IsDeleted || current.Annotation != original.Annotation {
-			link.CaptionStatus = "skipped"
+			link.CaptionStatus = domain.EagleCaptionSkipped
 			result.Skipped++
 			continue
 		}
 		if current.Annotation == caption {
 			now := time.Now()
-			link.CaptionStatus = "synced"
+			link.CaptionStatus = domain.EagleCaptionSynced
 			link.CaptionHash = captionHash(caption)
 			link.CaptionSyncedAt = &now
 			result.Unchanged++
@@ -154,7 +148,7 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 		// Preserve unrelated manual notes. Missing, truncated, or previously saved
 		// source captions may be replaced with the newly fetched Telegram caption.
 		if old != "" && old != strings.TrimSpace(previous.Description) && !strings.HasPrefix(strings.TrimSpace(caption), old) && (link.CaptionHash == "" || captionHash(current.Annotation) != link.CaptionHash) {
-			link.CaptionStatus = "skipped"
+			link.CaptionStatus = domain.EagleCaptionSkipped
 			result.Skipped++
 			continue
 		}
@@ -170,7 +164,7 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 			return result, fmt.Errorf("Eagle updated %d items; the latest annotation could not be verified. Retry to finish", result.Updated)
 		}
 		now := time.Now()
-		link.CaptionStatus = "synced"
+		link.CaptionStatus = domain.EagleCaptionSynced
 		link.CaptionHash = captionHash(caption)
 		link.CaptionSyncedAt = &now
 		result.Updated++
