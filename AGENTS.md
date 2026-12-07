@@ -108,7 +108,7 @@ const (
 - `domain.Config` sections use viper `mapstructure` tags; `domain.DefaultConfig()` is the only place defaults live
 - `app.LoadConfig()` layers, later wins: defaults → `~/.config/x-extract-go/config.yaml` (honours `$XDG_CONFIG_HOME`; generated with comments if missing) → `$base_dir/config/config.yaml` (optional override) → `XEXTRACT_*` environment variables (`XEXTRACT_RELAY_WORKER_TOKEN` sets `relay.worker_token`)
 - `$VAR`, `$HOME` and `~` are expanded in path settings; empty paths follow `download.base_dir` (default `~/Downloads/x-download`, with `completed/`, `incoming/`, `cookies/`, `logs/`, `config/`)
-- A new key goes in the struct, `DefaultConfig()`, the generated template in `internal/app/config_loader.go` and `configs/config.yaml`; checks go in `validateConfig`
+- A new key goes in the struct, `DefaultConfig()`, and `configs/config.yaml` (which `internal/app/config_loader.go` embeds via `configs.DefaultConfigYAML`); checks go in `validateConfig`
 
 ### Logging
 - Use `pkg/logger.MultiLogger`; files are always written, as `{category}-YYYYMMDD.log` in `$base_dir/logs/` (or `download.logs_dir`)
