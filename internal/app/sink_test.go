@@ -142,3 +142,68 @@ func TestShutdownRequeuesTheRunningTask(t *testing.T) {
 	assert.Nil(t, saved.StartedAt)
 	assert.Empty(t, saved.FilePath)
 }
+
+type blockingSink struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingSink) Name() string { return "blocking" }
+func (s *blockingSink) Deliver(_ context.Context, _ *domain.Download) error {
+	close(s.started)
+	<-s.release
+	return nil
+}
+
+func TestWaitForSinksAndAutoExitRespectInFlightDeliveries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	defer repo.Close()
+	repo.Events = events.NewBus()
+	sources := source.NewRegistry(fileSource{})
+	dm := NewDownloadManager(repo, sources, &domain.DownloadConfig{BaseDir: t.TempDir()}, logger.Nop())
+	sink := &blockingSink{started: make(chan struct{}), release: make(chan struct{})}
+	dm.AddSink(sink)
+	qm := NewQueueManager(repo, dm, sources, &domain.QueueConfig{
+		CheckInterval:   15 * time.Millisecond,
+		AutoExitOnEmpty: true,
+		EmptyWaitTime:   40 * time.Millisecond,
+	}, nil, "", repo.Events)
+	require.NoError(t, qm.Start(ctx))
+	defer qm.Stop()
+
+	task, err := qm.Submit(SubmitRequest{URL: "https://example.com/a"})
+	require.NoError(t, err)
+	waitStatus(t, repo, task.ID, domain.StatusCompleted)
+
+	select {
+	case <-sink.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sink did not start")
+	}
+	assert.Equal(t, 1, dm.InFlightSinks())
+
+	// Auto-exit must not trigger while the sink is still delivering.
+	select {
+	case <-qm.WaitForExit():
+		t.Fatal("auto-exit triggered while sink was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// WaitForSinks respects context timeout while blocked.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	assert.ErrorIs(t, dm.WaitForSinks(shortCtx), context.DeadlineExceeded)
+
+	// Releasing the sink lets WaitForSinks return and auto-exit proceed.
+	close(sink.release)
+	require.NoError(t, dm.WaitForSinks(context.Background()))
+	assert.Equal(t, 0, dm.InFlightSinks())
+	select {
+	case <-qm.WaitForExit():
+	case <-time.After(2 * time.Second):
+		t.Fatal("auto-exit did not trigger after sink finished")
+	}
+}

@@ -257,6 +257,9 @@ func runServer() {
 	if err := queueMgr.Stop(); err != nil {
 		log.Error("Error stopping queue manager", slog.Any("error", err))
 	}
+	if err := downloadMgr.WaitForSinks(shutdownCtx); err != nil {
+		log.Warn("Timed out waiting for background deliveries to finish", slog.Int("in_flight", downloadMgr.InFlightSinks()), slog.Any("error", err))
+	}
 
 	// Shutdown HTTP server
 	if err := server.Shutdown(shutdownCtx); err != nil {

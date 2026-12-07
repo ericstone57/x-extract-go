@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
@@ -24,6 +25,8 @@ type DownloadManager struct {
 	eagleImporter *EagleImporter
 	platformLocks map[domain.Platform]*sync.Mutex // held while a task of the platform runs
 	activeCancels sync.Map                        // downloadID -> context.CancelFunc for running downloads
+	sinkWg        sync.WaitGroup
+	activeSinks   atomic.Int32
 }
 
 // NewDownloadManager creates a new download manager
@@ -209,7 +212,11 @@ func (dm *DownloadManager) deliver(download *domain.Download) {
 		return
 	}
 	task := *download
+	dm.activeSinks.Add(1)
+	dm.sinkWg.Add(1)
 	go func() {
+		defer dm.sinkWg.Done()
+		defer dm.activeSinks.Add(-1)
 		for _, s := range dm.sinks {
 			err := s.Deliver(context.Background(), &task)
 			if err != nil && dm.logger != nil {
@@ -220,6 +227,26 @@ func (dm *DownloadManager) deliver(download *domain.Download) {
 			}
 		}
 	}()
+}
+
+// InFlightSinks returns the number of background sink deliveries still running.
+func (dm *DownloadManager) InFlightSinks() int {
+	return int(dm.activeSinks.Load())
+}
+
+// WaitForSinks waits until all in-flight sink deliveries finish or ctx ends.
+func (dm *DownloadManager) WaitForSinks(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		dm.sinkWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // CancelDownload cancels a download

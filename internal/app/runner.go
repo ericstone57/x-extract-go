@@ -112,7 +112,7 @@ func (qm *QueueManager) watchEmpty(ctx context.Context) {
 			qm.logError("Failed to count active downloads", slog.Any("error", err))
 			continue
 		}
-		if active > 0 {
+		if active > 0 || (qm.downloadMgr != nil && qm.downloadMgr.InFlightSinks() > 0) {
 			emptySince = time.Time{}
 			continue
 		}
