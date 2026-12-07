@@ -29,7 +29,7 @@ func (b *Controller) renderPanel(s *botPanelState) (string, *telegramInlineKeybo
 	rows := [][]telegramInlineKeyboardButton{}
 	s.Rows = nil
 	s.Next = ""
-	catalog := b.queueMgr.Catalog()
+	catalog := b.store
 	switch s.View {
 	case "tasks", "files":
 		if catalog == nil {

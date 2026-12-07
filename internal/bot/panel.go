@@ -79,8 +79,8 @@ func (b *Controller) loadPanel(p *botPanelRuntime, chatID int64) error {
 		return nil
 	}
 	p.record.ChatID = chatID
-	if b.panelStore != nil {
-		rec, err := b.panelStore.LoadTelegramPanel(chatID)
+	if b.store != nil {
+		rec, err := b.store.LoadTelegramPanel(chatID)
 		if err != nil {
 			return err
 		}
@@ -106,8 +106,8 @@ func (b *Controller) savePanel(p *botPanelRuntime) error {
 	}
 	p.record.State = string(data)
 	p.record.UpdatedAt = time.Now()
-	if b.panelStore != nil {
-		return b.panelStore.SaveTelegramPanel(&p.record)
+	if b.store != nil {
+		return b.store.SaveTelegramPanel(&p.record)
 	}
 	return nil
 }

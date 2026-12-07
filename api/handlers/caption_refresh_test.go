@@ -11,7 +11,6 @@ import (
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
-	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 func TestRefreshCaptionHandlerRejectsIneligibleTasks(t *testing.T) {
@@ -36,8 +35,8 @@ func TestRefreshCaptionHandlerRejectsIneligibleTasks(t *testing.T) {
 				require.NoError(t, repo.Create(download))
 			}
 			config := domain.DefaultConfig()
-			manager := app.NewDownloadManager(repo, nil, &config.Download, logger.Nop())
-			handler := NewDownloadHandler(nil, manager, logger.Nop())
+			captions := app.NewCaptionService(repo, repo, nil, nil, nil, config.Download.CompletedDir())
+			handler := NewMaintenanceHandler(nil, captions)
 			router := gin.New()
 			router.POST("/api/v1/downloads/:id/refresh-caption", handler.RefreshCaption)
 			response := httptest.NewRecorder()

@@ -33,18 +33,16 @@ type CaptionRepairResult struct {
 // nearby messages when the file's own message has no text. It updates the
 // .info.json sidecars in the completed folder and the task metadata, and
 // never downloads anything.
-func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairResult, error) {
-	cache, ok := dm.repo.(telegramMessageLookup)
-	if !ok {
+func (s *CaptionService) RepairTelegramCaptions(dryRun bool) (*CaptionRepairResult, error) {
+	if s.cache == nil {
 		return nil, fmt.Errorf("the Telegram message cache is unavailable")
 	}
-	metadataRepo, ok := dm.repo.(domain.DownloadMetadataRepository)
-	if !ok {
+	if s.repo == nil {
 		return nil, fmt.Errorf("caption metadata updates are unavailable")
 	}
 	result := &CaptionRepairResult{DryRun: dryRun, Sidecars: []string{}, Tasks: []string{}}
 
-	completedDir := dm.config.CompletedDir()
+	completedDir := s.completedDir
 	entries, err := os.ReadDir(completedDir)
 	if err != nil {
 		return nil, fmt.Errorf("read completed folder: %w", err)
@@ -63,9 +61,9 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		if desc, _ := metadata["description"].(string); !ok || desc != "" {
 			continue
 		}
-		text := resolveMessageText(cache, channelID, msgID)
+		text := resolveMessageText(s.cache, channelID, msgID)
 		if urlMsgID, ok := metadata["id"].(string); text == "" && ok && urlMsgID != msgID {
-			text = resolveMessageText(cache, channelID, urlMsgID)
+			text = resolveMessageText(s.cache, channelID, urlMsgID)
 		}
 		if text == "" {
 			continue
@@ -81,7 +79,7 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		result.Sidecars = append(result.Sidecars, name)
 	}
 
-	downloads, err := dm.repo.FindAll(domain.DownloadFilter{Platform: domain.PlatformTelegram, Status: domain.StatusCompleted})
+	downloads, err := s.repo.FindAll(domain.DownloadFilter{Platform: domain.PlatformTelegram, Status: domain.StatusCompleted})
 	if err != nil {
 		return nil, fmt.Errorf("list Telegram tasks: %w", err)
 	}
@@ -97,7 +95,7 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		if channelID == "" || msgID == "" {
 			continue
 		}
-		text := resolveMessageText(cache, channelID, msgID)
+		text := resolveMessageText(s.cache, channelID, msgID)
 		if text == "" {
 			continue
 		}
@@ -105,7 +103,7 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		updated, _ := json.Marshal(metadata)
 		if !dryRun {
 			// Conditional, so a task changed meanwhile is not overwritten.
-			if changed, err := metadataRepo.UpdateMetadataIfUnchanged(dl.ID, dl.Metadata, string(updated)); err != nil || !changed {
+			if changed, err := s.repo.UpdateMetadataIfUnchanged(dl.ID, dl.Metadata, string(updated)); err != nil || !changed {
 				result.Errors = append(result.Errors, fmt.Sprintf("task %s changed or could not be saved", dl.ID))
 				continue
 			}

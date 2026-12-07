@@ -23,13 +23,20 @@ import (
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
+// Store is the persistence the Telegram bot needs for chat panels and
+// task/file history queries.
+type Store interface {
+	domain.TelegramPanelRepository
+	domain.CatalogRepository
+}
+
 // Controller turns Telegram messages and inline-button callbacks into queue operations.
 type Controller struct {
 	config       *domain.RemoteConfig
 	queueMgr     *app.QueueManager
 	downloadMgr  *app.DownloadManager
 	fileManifest *app.FileManifestService
-	panelStore   domain.TelegramPanelRepository
+	store        Store
 	events       *events.Bus
 	logger       *slog.Logger
 	client       *http.Client
@@ -46,7 +53,7 @@ func NewController(
 	queueMgr *app.QueueManager,
 	downloadMgr *app.DownloadManager,
 	fileManifest *app.FileManifestService,
-	panelStore domain.TelegramPanelRepository,
+	store Store,
 	bus *events.Bus,
 	logger *slog.Logger,
 ) (*Controller, error) {
@@ -70,7 +77,7 @@ func NewController(
 		queueMgr:     queueMgr,
 		downloadMgr:  downloadMgr,
 		fileManifest: fileManifest,
-		panelStore:   panelStore,
+		store:        store,
 		events:       bus,
 		logger:       logger,
 		client:       &http.Client{Timeout: 5 * time.Minute},

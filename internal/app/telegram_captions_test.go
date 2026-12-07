@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
-	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 // --- extractChannelIDFromFilename tests ---
@@ -194,23 +193,23 @@ func TestRepairTelegramCaptionsFillsSidecarsAndTasks(t *testing.T) {
 	task.MarkCompleted(filepath.Join(config.CompletedDir(), "123_100_a.mp4"))
 	task.Metadata = `{"description":"","files":["` + task.FilePath + `"]}`
 	require.NoError(t, repo.Create(task))
-	dm := NewDownloadManager(repo, nil, config, logger.Nop())
+	captions := NewCaptionService(repo, repo, nil, nil, nil, config.CompletedDir())
 
-	dry, err := dm.RepairTelegramCaptions(true)
+	dry, err := captions.RepairTelegramCaptions(true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"123_100_a.info.json"}, dry.Sidecars)
 	assert.Equal(t, []string{task.ID}, dry.Tasks)
 	data, _ := os.ReadFile(sidecar)
 	assert.JSONEq(t, `{"description":""}`, string(data), "a dry run changes nothing")
 
-	_, err = dm.RepairTelegramCaptions(false)
+	_, err = captions.RepairTelegramCaptions(false)
 	require.NoError(t, err)
 	data, _ = os.ReadFile(sidecar)
 	assert.JSONEq(t, `{"description":"Caption"}`, string(data))
 	saved, _ := repo.FindByID(task.ID)
 	assert.Contains(t, saved.Metadata, `"description":"Caption"`)
 
-	again, err := dm.RepairTelegramCaptions(false)
+	again, err := captions.RepairTelegramCaptions(false)
 	require.NoError(t, err)
 	assert.Empty(t, again.Sidecars, "captions already present are left alone")
 	assert.Empty(t, again.Tasks)

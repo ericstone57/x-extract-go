@@ -37,12 +37,11 @@ func (i *EagleImporter) requireLibrary(ctx context.Context, expected domain.Eagl
 }
 
 func (i *EagleImporter) saveEagleState(download *domain.Download) error {
-	repo, ok := i.repo.(domain.EagleStateRepository)
-	if !ok {
+	if i.repo == nil {
 		return fmt.Errorf("Eagle task persistence is unavailable")
 	}
 	download.Eagle.CheckedAt = time.Now()
-	return repo.UpdateEagleState(download.ID, download.Eagle)
+	return i.repo.UpdateEagleState(download.ID, download.Eagle)
 }
 
 func captionHash(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
@@ -149,31 +148,33 @@ func (i *EagleImporter) trackedCaptionItems(ctx context.Context, download *domai
 }
 
 // LinkEagleItems is a local tracking operation. It never edits/imports Eagle media.
-func (dm *DownloadManager) LinkEagleItems(ctx context.Context, id string) (*domain.EagleTaskState, error) {
+func (i *EagleImporter) LinkEagleItems(ctx context.Context, id string) (*domain.EagleTaskState, error) {
+	if i == nil {
+		return nil, fmt.Errorf("Eagle is not configured")
+	}
+	if i.repo == nil {
+		return nil, fmt.Errorf("Eagle task persistence is unavailable")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	download, err := dm.repo.FindByID(id)
+	download, err := i.repo.FindByID(id)
 	if err != nil || download == nil {
 		return nil, ErrCaptionTaskNotFound
 	}
 	if download.Status != domain.StatusCompleted {
 		return nil, fmt.Errorf("only completed tasks can be linked to Eagle")
 	}
-	importer := dm.eagleImporter
-	if importer == nil {
-		return nil, fmt.Errorf("Eagle is not configured")
-	}
-	if !importer.mu.TryLock() {
+	if !i.mu.TryLock() {
 		return nil, ErrCaptionEagleBusy
 	}
-	defer importer.mu.Unlock()
+	defer i.mu.Unlock()
 	// Re-read after taking the lock so an import that just finished cannot
 	// have its saved IDs replaced by legacy discovery.
-	download, err = dm.repo.FindByID(id)
+	download, err = i.repo.FindByID(id)
 	if err != nil || download == nil || download.Status != domain.StatusCompleted {
 		return nil, ErrCaptionTaskNotFound
 	}
-	items, err := importer.trackedCaptionItems(ctx, download)
+	items, err := i.trackedCaptionItems(ctx, download)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +204,7 @@ func (dm *DownloadManager) LinkEagleItems(ctx context.Context, id string) (*doma
 	download.Eagle.ImportError = ""
 	download.Eagle.CaptionError = ""
 	summarizeEagleCaptions(download.Eagle)
-	if err := importer.saveEagleState(download); err != nil {
+	if err := i.saveEagleState(download); err != nil {
 		return nil, err
 	}
 	return download.Eagle, nil

@@ -22,7 +22,6 @@ type DownloadManager struct {
 	config        *domain.DownloadConfig
 	logger        *slog.Logger
 	sinks         []sink.Sink
-	eagleImporter *EagleImporter
 	platformLocks map[domain.Platform]*sync.Mutex // held while a task of the platform runs
 	activeCancels sync.Map                        // downloadID -> context.CancelFunc for running downloads
 	sinkWg        sync.WaitGroup
@@ -37,8 +36,10 @@ func NewDownloadManager(
 	logger *slog.Logger,
 ) *DownloadManager {
 	platformLocks := make(map[domain.Platform]*sync.Mutex)
-	for _, platform := range sources.Platforms() {
-		platformLocks[platform] = &sync.Mutex{}
+	if sources != nil {
+		for _, platform := range sources.Platforms() {
+			platformLocks[platform] = &sync.Mutex{}
+		}
 	}
 
 	return &DownloadManager{
@@ -53,12 +54,6 @@ func NewDownloadManager(
 // AddSink delivers every completed task to s as well.
 func (dm *DownloadManager) AddSink(s sink.Sink) {
 	dm.sinks = append(dm.sinks, s)
-}
-
-// SetEagleImporter enables the manual Eagle actions (caption refresh and
-// item linking). Automatic import is a sink, added with AddSink.
-func (dm *DownloadManager) SetEagleImporter(importer *EagleImporter) {
-	dm.eagleImporter = importer
 }
 
 // TryLockPlatform takes a platform's slot if no task of that platform is

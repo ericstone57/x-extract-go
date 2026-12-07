@@ -23,13 +23,16 @@ import (
 
 // RouterDeps holds the server-owned services wired into the HTTP router.
 type RouterDeps struct {
-	Queue        *app.QueueManager
-	Downloads    *app.DownloadManager
-	FileManifest *app.FileManifestService
-	Eagle        *eagle.Client
-	Events       *events.Bus
-	Config       *domain.Config
-	Logger       *slog.Logger
+	Queue         *app.QueueManager
+	Downloads     *app.DownloadManager
+	FileManifest  *app.FileManifestService
+	Catalog       domain.CatalogRepository
+	Eagle         *eagle.Client
+	EagleImporter *app.EagleImporter
+	Captions      *app.CaptionService
+	Events        *events.Bus
+	Config        *domain.Config
+	Logger        *slog.Logger
 }
 
 // SetupRouter sets up the HTTP router with shared server dependencies.
@@ -66,6 +69,7 @@ func SetupRouter(deps RouterDeps) *gin.Engine {
 	{
 		// Download endpoints
 		downloadHandler := handlers.NewDownloadHandler(queueMgr, downloadMgr, log)
+		maintenanceHandler := handlers.NewMaintenanceHandler(deps.EagleImporter, deps.Captions)
 		fileHandler := handlers.NewFileHandler(queueMgr, deps.FileManifest, &config.Remote, log)
 		logHandler := handlers.NewLogHandler(logsDir)
 		downloads := v1.Group("/downloads")
@@ -82,24 +86,24 @@ func SetupRouter(deps RouterDeps) *gin.Engine {
 			downloads.POST("/:id/send", fileHandler.SendFiles)
 			downloads.POST("/:id/cancel", downloadHandler.CancelDownload)
 			downloads.POST("/:id/retry", downloadHandler.RetryDownload)
-			downloads.POST("/:id/refresh-caption", downloadHandler.RefreshCaption)
-			downloads.POST("/:id/eagle-link", downloadHandler.LinkEagleItems)
+			downloads.POST("/:id/refresh-caption", maintenanceHandler.RefreshCaption)
+			downloads.POST("/:id/eagle-link", maintenanceHandler.LinkEagleItems)
 			downloads.DELETE("/:id", downloadHandler.DeleteDownload)
 		}
 
 		// Bounded catalog endpoints keep history separate from file availability.
-		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog(), queueMgr.Platforms())
+		catalogHandler := handlers.NewCatalogHandler(deps.Catalog, queueMgr.Platforms())
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
-		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), deps.Eagle, filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
+		thumbnailHandler := handlers.NewThumbnailHandler(deps.Catalog, deps.Eagle, filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
 		thumbnailHandler.SetLogger(log)
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
 		v1.POST("/catalog/files/:id/destinations", catalogHandler.Destination)
 
 		// Maintenance jobs, run by the CLI (x-extract eagle-import, regenerate-metadata).
-		v1.POST("/eagle/import-pending", downloadHandler.ImportPendingToEagle)
-		v1.POST("/maintenance/telegram-captions", downloadHandler.RepairTelegramCaptions)
+		v1.POST("/eagle/import-pending", maintenanceHandler.ImportPendingToEagle)
+		v1.POST("/maintenance/telegram-captions", maintenanceHandler.RepairTelegramCaptions)
 
 		// Task changes as server-sent events, so the dashboard need not poll.
 		v1.GET("/events", handlers.NewEventsHandler(deps.Events).Stream)

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -163,42 +162,4 @@ func (h *DownloadHandler) DeleteDownload(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "download deleted"})
-}
-
-// RefreshCaption handles POST /api/v1/downloads/:id/refresh-caption.
-func (h *DownloadHandler) RefreshCaption(c *gin.Context) {
-	result, err := h.downloadMgr.RefreshCaption(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		status := http.StatusBadGateway
-		switch {
-		case errors.Is(err, app.ErrCaptionTaskNotFound):
-			status = http.StatusNotFound
-		case errors.Is(err, app.ErrCaptionTaskIneligible):
-			status = http.StatusBadRequest
-		case errors.Is(err, app.ErrCaptionRefreshBusy), errors.Is(err, app.ErrCaptionEagleBusy):
-			status = http.StatusConflict
-		case errors.Is(err, context.DeadlineExceeded):
-			status = http.StatusGatewayTimeout
-		}
-		c.JSON(status, gin.H{"error": err.Error(), "result": result})
-		return
-	}
-	c.JSON(http.StatusOK, result)
-}
-
-// LinkEagleItems verifies and saves existing Eagle associations without importing.
-func (h *DownloadHandler) LinkEagleItems(c *gin.Context) {
-	state, err := h.downloadMgr.LinkEagleItems(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		status := http.StatusBadGateway
-		if errors.Is(err, app.ErrCaptionTaskNotFound) {
-			status = http.StatusNotFound
-		}
-		if errors.Is(err, app.ErrCaptionEagleBusy) {
-			status = http.StatusConflict
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "Eagle items linked and verified.", "eagle": state})
 }

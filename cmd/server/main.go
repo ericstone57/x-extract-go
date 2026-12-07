@@ -184,13 +184,12 @@ func runServer() {
 		log,
 	)
 	eagleImporter.SetSharedClients(eagleClient, fileManifest)
-	// Manual caption refresh and linking work even when automatic import is off.
-	downloadMgr.SetEagleImporter(eagleImporter)
 	// Sinks receive every completed task, in this order.
 	if config.Eagle.AutoImport {
 		downloadMgr.AddSink(eagleImporter)
 		log.Info("Eagle auto-import enabled", slog.String("api_endpoint", config.Eagle.APIEndpoint))
 	}
+	captionSvc := app.NewCaptionService(repo, repo, sources, downloadMgr, eagleImporter, config.Download.CompletedDir())
 
 	// Initialize queue manager
 	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir(), bus)
@@ -229,13 +228,16 @@ func runServer() {
 
 	// Setup HTTP router
 	router := api.SetupRouter(api.RouterDeps{
-		Queue:        queueMgr,
-		Downloads:    downloadMgr,
-		FileManifest: fileManifest,
-		Eagle:        eagleClient,
-		Events:       bus,
-		Config:       config,
-		Logger:       log,
+		Queue:         queueMgr,
+		Downloads:     downloadMgr,
+		FileManifest:  fileManifest,
+		Catalog:       repo,
+		Eagle:         eagleClient,
+		EagleImporter: eagleImporter,
+		Captions:      captionSvc,
+		Events:        bus,
+		Config:        config,
+		Logger:        log,
 	})
 
 	// Create HTTP server

@@ -132,7 +132,14 @@ func newCaptionTestEagle(t *testing.T, items []eagleCaptionItem) *captionTestEag
 	return eagle
 }
 
-func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (*DownloadManager, *domain.Download, *captionTestDownloader) {
+type captionTestHarness struct {
+	repo     *infrastructure.SQLiteDownloadRepository
+	manager  *DownloadManager
+	eagle    *EagleImporter
+	captions *CaptionService
+}
+
+func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (*captionTestHarness, *domain.Download, *captionTestDownloader) {
 	t.Helper()
 	dir := t.TempDir()
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(dir, "queue.db"))
@@ -145,9 +152,11 @@ func captionTestManager(t *testing.T, eagle *captionTestEagle, caption string) (
 	fetcher := &captionTestDownloader{caption: caption}
 	config := domain.DefaultConfig()
 	config.Download.BaseDir = dir
-	manager := NewDownloadManager(repo, source.NewRegistry(fetcher), &config.Download, nil)
-	manager.SetEagleImporter(NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil))
-	return manager, download, fetcher
+	sources := source.NewRegistry(fetcher)
+	manager := NewDownloadManager(repo, sources, &config.Download, nil)
+	importer := NewEagleImporter(repo, &domain.EagleConfig{APIEndpoint: eagle.server.URL, ImportedSubdir: "imported"}, filepath.Join(dir, "completed"), filepath.Join(dir, "incoming"), filepath.Join(dir, "logs"), nil)
+	captions := NewCaptionService(repo, repo, sources, manager, importer, filepath.Join(dir, "completed"))
+	return &captionTestHarness{repo: repo, manager: manager, eagle: importer, captions: captions}, download, fetcher
 }
 
 func TestRefreshCaptionUpdatesExistingEagleAndLocalMetadata(t *testing.T) {
@@ -161,13 +170,13 @@ func TestRefreshCaptionUpdatesExistingEagleAndLocalMetadata(t *testing.T) {
 		{ID: "different", URL: "https://t.me/another/108"},
 		{ID: "deleted", URL: source, IsDeleted: true},
 	})
-	manager, download, fetcher := captionTestManager(t, eagle, caption)
-	imported := filepath.Join(manager.eagleImporter.completedDir, "imported")
+	h, download, fetcher := captionTestManager(t, eagle, caption)
+	imported := filepath.Join(h.eagle.completedDir, "imported")
 	require.NoError(t, os.MkdirAll(imported, 0755))
 	sidecar := filepath.Join(imported, "video.info.json")
 	require.NoError(t, os.WriteFile(sidecar, []byte(`{"description":"","title":"Keep title","extra":42}`), 0600))
 	// Original video has already been removed; caption repair still works.
-	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	result, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Updated)
 	require.Equal(t, 1, result.Unchanged)
@@ -176,7 +185,7 @@ func TestRefreshCaptionUpdatesExistingEagleAndLocalMetadata(t *testing.T) {
 	require.Equal(t, "My personal notes", eagle.items[3].Annotation)
 	require.Empty(t, eagle.items[4].Annotation)
 	require.Empty(t, eagle.items[5].Annotation)
-	stored, err := manager.repo.FindByID(download.ID)
+	stored, err := h.repo.FindByID(download.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.StatusCompleted, stored.Status)
 	require.Equal(t, download.FilePath, stored.FilePath)
@@ -190,7 +199,7 @@ func TestRefreshCaptionUpdatesExistingEagleAndLocalMetadata(t *testing.T) {
 	require.Equal(t, caption, metadata["description"])
 	require.Equal(t, "Keep title", metadata["title"])
 	require.Equal(t, float64(42), metadata["extra"])
-	again, err := manager.RefreshCaption(context.Background(), download.ID)
+	again, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.NoError(t, err)
 	require.Zero(t, again.Updated)
 	require.Equal(t, 3, again.Unchanged)
@@ -203,7 +212,7 @@ func TestRefreshCaptionFailuresPreserveTask(t *testing.T) {
 	for _, scenario := range []string{"empty caption", "no matches", "Eagle offline", "list failure", "update failure", "ineligible", "busy", "missing task"} {
 		t.Run(scenario, func(t *testing.T) {
 			eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: "https://t.me/example/108"}})
-			manager, download, fetcher := captionTestManager(t, eagle, "Caption")
+			h, download, fetcher := captionTestManager(t, eagle, "Caption")
 			id := download.ID
 			switch scenario {
 			case "empty caption":
@@ -218,17 +227,17 @@ func TestRefreshCaptionFailuresPreserveTask(t *testing.T) {
 				eagle.failUpdate = true
 			case "ineligible":
 				download.Status = domain.StatusProcessing
-				require.NoError(t, manager.repo.Update(download))
+				require.NoError(t, h.repo.Update(download))
 			case "busy":
-				manager.platformLock(domain.PlatformTelegram).Lock()
+				h.manager.platformLock(domain.PlatformTelegram).Lock()
 			case "missing task":
 				id = "missing"
 			}
-			_, err := manager.RefreshCaption(context.Background(), id)
+			_, err := h.captions.RefreshCaption(context.Background(), id)
 			require.Error(t, err)
 			require.Zero(t, eagle.updates)
 			require.Zero(t, fetcher.downloads)
-			stored, err := manager.repo.FindByID(download.ID)
+			stored, err := h.repo.FindByID(download.ID)
 			require.NoError(t, err)
 			require.Equal(t, download.Metadata, stored.Metadata)
 			require.Equal(t, download.Status, stored.Status)
@@ -243,8 +252,8 @@ func TestEagleCaptionSearchPaginatesAndUsesExactSource(t *testing.T) {
 	}
 	items[100].URL = "https://t.me/example/108"
 	eagle := newCaptionTestEagle(t, items)
-	manager, download, _ := captionTestManager(t, eagle, "Caption")
-	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	h, download, _ := captionTestManager(t, eagle, "Caption")
+	result, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Updated)
 	require.Equal(t, "Caption", eagle.items[100].Annotation)
@@ -255,16 +264,16 @@ func TestRefreshCaptionCanResumeAfterPartialEagleFailure(t *testing.T) {
 	source := "https://t.me/example/108"
 	eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: source}, {ID: "two", URL: source}})
 	eagle.failAfter = 1
-	manager, download, _ := captionTestManager(t, eagle, "Caption")
-	partial, err := manager.RefreshCaption(context.Background(), download.ID)
+	h, download, _ := captionTestManager(t, eagle, "Caption")
+	partial, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.Error(t, err)
 	require.Equal(t, 1, partial.Updated)
 	require.Contains(t, err.Error(), "Retry")
-	stored, err := manager.repo.FindByID(download.ID)
+	stored, err := h.repo.FindByID(download.ID)
 	require.NoError(t, err)
 	require.Equal(t, download.Metadata, stored.Metadata)
 	eagle.failAfter = 0
-	result, err := manager.RefreshCaption(context.Background(), download.ID)
+	result, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Updated)
 	require.Equal(t, 1, result.Unchanged)
@@ -278,21 +287,21 @@ func TestRefreshCaptionStopsBeforeMutationOnIncompleteSearch(t *testing.T) {
 	}
 	eagle := newCaptionTestEagle(t, items)
 	eagle.failSecondPage = true
-	manager, download, _ := captionTestManager(t, eagle, "Caption")
-	_, err := manager.RefreshCaption(context.Background(), download.ID)
+	h, download, _ := captionTestManager(t, eagle, "Caption")
+	_, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.Error(t, err)
 	require.Zero(t, eagle.updates)
 }
 
 func TestRefreshCaptionDoesNotWriteOutsideDownloadDirectories(t *testing.T) {
 	eagle := newCaptionTestEagle(t, []eagleCaptionItem{{ID: "one", URL: "https://t.me/example/108"}})
-	manager, download, _ := captionTestManager(t, eagle, "Caption")
+	h, download, _ := captionTestManager(t, eagle, "Caption")
 	outside := filepath.Join(t.TempDir(), "outside.info.json")
 	original := `{"description":"Personal content"}`
 	require.NoError(t, os.WriteFile(outside, []byte(original), 0600))
-	require.NoError(t, os.MkdirAll(manager.eagleImporter.completedDir, 0755))
-	require.NoError(t, os.Symlink(outside, filepath.Join(manager.eagleImporter.completedDir, "video.info.json")))
-	_, err := manager.RefreshCaption(context.Background(), download.ID)
+	require.NoError(t, os.MkdirAll(h.eagle.completedDir, 0755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(h.eagle.completedDir, "video.info.json")))
+	_, err := h.captions.RefreshCaption(context.Background(), download.ID)
 	require.NoError(t, err)
 	data, err := os.ReadFile(outside)
 	require.NoError(t, err)

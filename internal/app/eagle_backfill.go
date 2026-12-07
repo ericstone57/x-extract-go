@@ -603,11 +603,3 @@ func baseNames(paths []string) string {
 	}
 	return strings.Join(names, ", ")
 }
-
-// ImportPendingToEagle runs the Eagle backfill (see EagleImporter.ImportPending).
-func (dm *DownloadManager) ImportPendingToEagle(ctx context.Context, opts EagleBackfillOptions) (*EagleBackfillResult, error) {
-	if dm.eagleImporter == nil {
-		return nil, fmt.Errorf("Eagle is not configured")
-	}
-	return dm.eagleImporter.ImportPending(ctx, opts)
-}

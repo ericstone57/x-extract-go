@@ -406,9 +406,3 @@ func (qm *QueueManager) findCompletedFile(src source.Source, url string) string 
 
 // Platforms lists the platforms tasks can be submitted to.
 func (qm *QueueManager) Platforms() []domain.Platform { return qm.sources.Platforms() }
-
-// Catalog exposes the persisted history capability without changing legacy queue clients.
-func (qm *QueueManager) Catalog() domain.CatalogRepository {
-	repo, _ := qm.repo.(domain.CatalogRepository)
-	return repo
-}

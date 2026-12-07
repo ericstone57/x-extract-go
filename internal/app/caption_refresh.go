@@ -25,6 +25,48 @@ type captionFetcher interface {
 	FetchCaption(context.Context, string) (string, error)
 }
 
+// CaptionStore is the persistence caption refresh and repair need.
+type CaptionStore interface {
+	FindByID(id string) (*domain.Download, error)
+	FindAll(filter domain.DownloadFilter) ([]*domain.Download, error)
+	domain.DownloadMetadataRepository
+}
+
+// PlatformLocker serializes exclusive tool access (such as tdl's session).
+type PlatformLocker interface {
+	TryLockPlatform(platform domain.Platform) (func(), bool)
+}
+
+// CaptionService coordinates caption refresh (Eagle + local sidecars) and
+// cache-based Telegram caption repair without runtime repository assertions.
+type CaptionService struct {
+	repo         CaptionStore
+	cache        telegramMessageLookup
+	sources      *source.Registry
+	locker       PlatformLocker
+	eagle        *EagleImporter
+	completedDir string
+}
+
+// NewCaptionService wires a CaptionService with explicit typed dependencies.
+func NewCaptionService(
+	repo CaptionStore,
+	cache telegramMessageLookup,
+	sources *source.Registry,
+	locker PlatformLocker,
+	eagle *EagleImporter,
+	completedDir string,
+) *CaptionService {
+	return &CaptionService{
+		repo:         repo,
+		cache:        cache,
+		sources:      sources,
+		locker:       locker,
+		eagle:        eagle,
+		completedDir: completedDir,
+	}
+}
+
 // CaptionRefreshResult reports changes to existing Eagle items; it never imports.
 type CaptionRefreshResult struct {
 	Message   string `json:"message"`
@@ -35,34 +77,38 @@ type CaptionRefreshResult struct {
 
 // RefreshCaption fetches Telegram text, repairs existing Eagle annotations, then
 // updates only caption metadata. It never changes queue state or media files.
-func (dm *DownloadManager) RefreshCaption(ctx context.Context, id string) (*CaptionRefreshResult, error) {
+func (s *CaptionService) RefreshCaption(ctx context.Context, id string) (*CaptionRefreshResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	download, err := dm.repo.FindByID(id)
+	if s.repo == nil {
+		return nil, fmt.Errorf("caption metadata updates are unavailable")
+	}
+	download, err := s.repo.FindByID(id)
 	if err != nil || download == nil {
 		return nil, ErrCaptionTaskNotFound
 	}
 	if download.Platform != domain.PlatformTelegram || download.Status != domain.StatusCompleted {
 		return nil, ErrCaptionTaskIneligible
 	}
-	fetcher, ok := dm.sources.Get(domain.PlatformTelegram).(captionFetcher)
+	if s.sources == nil {
+		return nil, fmt.Errorf("Telegram caption retrieval is unavailable")
+	}
+	fetcher, ok := s.sources.Get(domain.PlatformTelegram).(captionFetcher)
 	if !ok {
 		return nil, fmt.Errorf("Telegram caption retrieval is unavailable")
 	}
-	repo, ok := dm.repo.(domain.DownloadMetadataRepository)
-	if !ok {
-		return nil, fmt.Errorf("caption metadata updates are unavailable")
-	}
-	if dm.eagleImporter == nil {
+	if s.eagle == nil {
 		return nil, fmt.Errorf("Eagle is not configured")
 	}
 	// Take the Telegram slot like a download would: tdl's session storage is exclusive.
-	unlock, ok := dm.TryLockPlatform(domain.PlatformTelegram)
-	if !ok {
-		return nil, ErrCaptionRefreshBusy
+	if s.locker != nil {
+		unlock, ok := s.locker.TryLockPlatform(domain.PlatformTelegram)
+		if !ok {
+			return nil, ErrCaptionRefreshBusy
+		}
+		defer unlock()
 	}
-	defer unlock()
-	if err := dm.eagleImporter.IsAvailable(ctx); err != nil {
+	if err := s.eagle.IsAvailable(ctx); err != nil {
 		return nil, fmt.Errorf("open Eagle and try again: %w", err)
 	}
 	caption, err := fetcher.FetchCaption(ctx, download.URL)
@@ -76,16 +122,16 @@ func (dm *DownloadManager) RefreshCaption(ctx context.Context, id string) (*Capt
 	if err != nil {
 		return nil, fmt.Errorf("read task metadata: %w", err)
 	}
-	patches, err := dm.eagleImporter.captionSidecars(download, caption)
+	patches, err := s.eagle.captionSidecars(download, caption)
 	if err != nil {
 		return nil, err
 	}
 	// Recheck after the network fetch so deletion/status changes do not get ignored.
-	latest, err := dm.repo.FindByID(id)
+	latest, err := s.repo.FindByID(id)
 	if err != nil || latest == nil || latest.Status != domain.StatusCompleted || latest.Metadata != download.Metadata {
 		return nil, fmt.Errorf("task changed during caption retrieval; refresh the page and try again")
 	}
-	result, err := dm.eagleImporter.refreshEagleCaption(ctx, download, caption)
+	result, err := s.eagle.refreshEagleCaption(ctx, download, caption)
 	if err != nil {
 		return result, err
 	}
@@ -94,7 +140,7 @@ func (dm *DownloadManager) RefreshCaption(ctx context.Context, id string) (*Capt
 			return result, fmt.Errorf("Eagle caption sync finished, but a local metadata file could not be saved; retry: %w", err)
 		}
 	}
-	changed, err := repo.UpdateMetadataIfUnchanged(id, download.Metadata, metadata)
+	changed, err := s.repo.UpdateMetadataIfUnchanged(id, download.Metadata, metadata)
 	if err != nil || !changed {
 		return result, fmt.Errorf("Eagle caption sync finished, but task metadata could not be saved; refresh the page and retry")
 	}

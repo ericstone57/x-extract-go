@@ -20,10 +20,18 @@ import (
 	"github.com/yourusername/x-extract-go/internal/source"
 )
 
+// EagleStore is the persistence EagleImporter needs to read tasks and record
+// their Eagle import and caption state.
+type EagleStore interface {
+	FindByID(id string) (*domain.Download, error)
+	FindAll(filter domain.DownloadFilter) ([]*domain.Download, error)
+	domain.EagleStateRepository
+}
+
 // EagleImporter imports newly completed downloads into Eagle when Eagle's local
 // API is reachable. Imports are serialized because Eagle writes into one library.
 type EagleImporter struct {
-	repo         domain.DownloadRepository
+	repo         EagleStore
 	config       *domain.EagleConfig
 	completedDir string
 	incomingDir  string
@@ -36,7 +44,7 @@ type EagleImporter struct {
 
 // NewEagleImporter creates an Eagle importer for completed downloads. It
 // records Eagle item IDs on the task through repo.
-func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *slog.Logger) *EagleImporter {
+func NewEagleImporter(repo EagleStore, config *domain.EagleConfig, completedDir, incomingDir, logsDir string, logger *slog.Logger) *EagleImporter {
 	api := eagle.NewClient(config.APIEndpoint, config.APIToken, &http.Client{Timeout: 30 * time.Second})
 	manifest := NewFileManifestService(completedDir, incomingDir)
 	manifest.ImportedSubdir = config.ImportedSubdir
