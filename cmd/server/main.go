@@ -16,6 +16,7 @@ import (
 
 	"github.com/yourusername/x-extract-go/api"
 	"github.com/yourusername/x-extract-go/internal/app"
+	"github.com/yourusername/x-extract-go/internal/bot"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
@@ -213,7 +214,7 @@ func runServer() {
 
 	var botDone chan struct{}
 	if config.Remote.TelegramBotEnabled {
-		telegramBot, err := app.NewTelegramBotController(&config.Remote, queueMgr, downloadMgr, fileManifest, bus, log)
+		telegramBot, err := bot.NewController(&config.Remote, queueMgr, downloadMgr, fileManifest, repo, bus, log)
 		if err != nil {
 			fatal(log, "Failed to initialize Telegram remote-control bot", slog.Any("error", err))
 		}

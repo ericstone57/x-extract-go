@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -15,18 +15,20 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
-func newPersistentBot(t *testing.T) (*TelegramBotController, *infrastructure.SQLiteDownloadRepository) {
+func newPersistentBot(t *testing.T) (*Controller, *infrastructure.SQLiteDownloadRepository) {
 	t.Helper()
 	repo, err := infrastructure.NewSQLiteDownloadRepository(filepath.Join(t.TempDir(), "queue.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Close() })
-	qm := NewQueueManager(repo, nil, testSources(), &domain.QueueConfig{}, nil, "", nil)
-	b, err := NewTelegramBotController(&domain.RemoteConfig{TelegramBotToken: "test", TelegramAllowedChatIDs: []int64{1234}}, qm, nil, nil, nil, logger.Nop())
+	qm := app.NewQueueManager(repo, nil, app.NewSources(domain.DefaultConfig(), nil, nil), &domain.QueueConfig{}, nil, "", nil)
+	b, err := NewController(&domain.RemoteConfig{TelegramBotToken: "test", TelegramAllowedChatIDs: []int64{1234}}, qm, nil, nil, repo, nil, logger.Nop())
 	require.NoError(t, err)
 	recordTelegramAPICalls(b)
 	return b, repo
@@ -39,7 +41,7 @@ func addBotTask(t *testing.T, repo *infrastructure.SQLiteDownloadRepository, id,
 	require.NoError(t, repo.Create(d))
 	return d
 }
-func panelAction(t *testing.T, b *TelegramBotController, action string) {
+func panelAction(t *testing.T, b *Controller, action string) {
 	t.Helper()
 	p := b.panel(1234)
 	p.mu.Lock()
@@ -97,7 +99,7 @@ func TestTelegramStatusUpdatesOneMessageAndSurvivesRestart(t *testing.T) {
 	require.NoError(t, repo.Update(d))
 	require.NoError(t, b.refreshPanel(context.Background(), 1234))
 	require.Contains(t, lastTelegramCall(t, *calls, "editMessageText").Payload["text"], "Completed")
-	b2, err := NewTelegramBotController(b.config, b.queueMgr, nil, nil, nil, logger.Nop())
+	b2, err := NewController(b.config, b.queueMgr, nil, nil, repo, nil, logger.Nop())
 	require.NoError(t, err)
 	calls2 := recordTelegramAPICalls(b2)
 	require.NoError(t, b2.handleCommand(context.Background(), 1234, "/files"))
@@ -135,7 +137,7 @@ func TestTelegramDeliveryEditsSummarySkipsOversizeAndRejectsRepeat(t *testing.T)
 	d := addBotTask(t, repo, "delivery", "Files")
 	d.MarkCompleted(dir)
 	require.NoError(t, repo.Update(d))
-	b.fileManifest = NewFileManifestService(dir, dir)
+	b.fileManifest = app.NewFileManifestService(dir, dir)
 	b.config.SendMaxFileSize = 3
 	require.NoError(t, b.sendDownloadStatus(context.Background(), 1234, d.ID))
 	panelAction(t, b, "available")
@@ -165,7 +167,7 @@ func TestTelegramOldFileButtonDoesNotSendChangedFile(t *testing.T) {
 	d := addBotTask(t, repo, "changed", "Files")
 	d.MarkCompleted(path)
 	require.NoError(t, repo.Update(d))
-	b.fileManifest = NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
+	b.fileManifest = app.NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
 	require.NoError(t, b.sendDownloadStatus(context.Background(), 1234, d.ID))
 	panelAction(t, b, "available")
 	require.NoError(t, os.WriteFile(path, []byte("different content now"), 0600))
@@ -216,7 +218,7 @@ func TestTelegramBusyDeliveryRemainsResponsiveAndDoesNotDuplicate(t *testing.T) 
 	d := addBotTask(t, repo, "busy", "Clip")
 	d.MarkCompleted(path)
 	require.NoError(t, repo.Update(d))
-	b.fileManifest = NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
+	b.fileManifest = app.NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
 	require.NoError(t, b.sendDownloadStatus(context.Background(), 1234, d.ID))
 	panelAction(t, b, "available")
 	p := b.panel(1234)
@@ -342,7 +344,7 @@ func TestTelegramTypedSendRepliesOnceThenEditsProgress(t *testing.T) {
 	d := addBotTask(t, repo, "delivery", "File")
 	d.MarkCompleted(path)
 	require.NoError(t, repo.Update(d))
-	b.fileManifest = NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
+	b.fileManifest = app.NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
 	calls := recordTelegramAPICalls(b)
 	require.NoError(t, b.handleMessage(context.Background(), telegramMessage{MessageID: 55, Chat: telegramChat{ID: 1234}, Text: "/send delivery"}))
 	sends, docs, edits := 0, 0, 0

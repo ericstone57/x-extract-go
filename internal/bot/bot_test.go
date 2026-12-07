@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
-	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -30,7 +29,7 @@ type telegramAPICall struct {
 }
 
 func TestExtractURLsTrimsPunctuationAndDedupes(t *testing.T) {
-	urls := ExtractURLs("Look https://x.com/a/status/1, and https://x.com/a/status/1. plus https://example.com/path)")
+	urls := domain.ExtractURLs("Look https://x.com/a/status/1, and https://x.com/a/status/1. plus https://example.com/path)")
 
 	require.Equal(t, []string{
 		"https://x.com/a/status/1",
@@ -50,8 +49,7 @@ func TestSelectDownloadFiles(t *testing.T) {
 }
 
 func TestTelegramMessageWithBareLinkQueuesDownload(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	err := bot.handleMessage(context.Background(), telegramMessage{
 		Chat: telegramChat{ID: 1234},
@@ -59,14 +57,15 @@ func TestTelegramMessageWithBareLinkQueuesDownload(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://x.com/user/status/123", repo.downloads[0].URL)
-	require.Equal(t, domain.PlatformX, repo.downloads[0].Platform)
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "https://x.com/user/status/123", downloads[0].URL)
+	require.Equal(t, domain.PlatformX, downloads[0].Platform)
 }
 
 func TestTelegramAddCommandQueuesDownload(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	err := bot.handleMessage(context.Background(), telegramMessage{
 		Chat: telegramChat{ID: 1234},
@@ -74,14 +73,15 @@ func TestTelegramAddCommandQueuesDownload(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://x.com/user/status/456", repo.downloads[0].URL)
-	require.Equal(t, domain.PlatformX, repo.downloads[0].Platform)
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "https://x.com/user/status/456", downloads[0].URL)
+	require.Equal(t, domain.PlatformX, downloads[0].Platform)
 }
 
 func TestTelegramTextLinkEntityQueuesDownload(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	err := bot.handleMessage(context.Background(), telegramMessage{
 		Chat: telegramChat{ID: 1234},
@@ -92,14 +92,15 @@ func TestTelegramTextLinkEntityQueuesDownload(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://x.com/user/status/789", repo.downloads[0].URL)
-	require.Equal(t, domain.PlatformX, repo.downloads[0].Platform)
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "https://x.com/user/status/789", downloads[0].URL)
+	require.Equal(t, domain.PlatformX, downloads[0].Platform)
 }
 
 func TestTelegramCaptionTextLinkEntityQueuesInstagramDownload(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	err := bot.handleMessage(context.Background(), telegramMessage{
 		Chat:    telegramChat{ID: 1234},
@@ -110,14 +111,15 @@ func TestTelegramCaptionTextLinkEntityQueuesInstagramDownload(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://instagram.com/p/ABC123", repo.downloads[0].URL)
-	require.Equal(t, domain.PlatformInstagram, repo.downloads[0].Platform)
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "https://instagram.com/p/ABC123", downloads[0].URL)
+	require.Equal(t, domain.PlatformInstagram, downloads[0].Platform)
 }
 
 func TestTelegramMessageWithOtherSocialLinkQueuesGalleryDownload(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, repo := newPersistentBot(t)
 
 	err := bot.handleMessage(context.Background(), telegramMessage{
 		Chat: telegramChat{ID: 1234},
@@ -125,9 +127,11 @@ func TestTelegramMessageWithOtherSocialLinkQueuesGalleryDownload(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://reddit.com/r/pics/comments/abc", repo.downloads[0].URL)
-	require.Equal(t, domain.PlatformGallery, repo.downloads[0].Platform)
+	downloads, err := repo.FindAll(domain.DownloadFilter{})
+	require.NoError(t, err)
+	require.Len(t, downloads, 1)
+	require.Equal(t, "https://reddit.com/r/pics/comments/abc", downloads[0].URL)
+	require.Equal(t, domain.PlatformGallery, downloads[0].Platform)
 }
 
 func TestTelegramEntitySubstringUsesUTF16Offsets(t *testing.T) {
@@ -194,8 +198,7 @@ func TestTelegramDispatchDoesNotBlockSubsequentUpdates(t *testing.T) {
 }
 
 func TestTelegramSetBotCommands(t *testing.T) {
-	repo := newMockRepo()
-	bot := newTestTelegramBot(t, repo)
+	bot, _ := newPersistentBot(t)
 	calls := recordTelegramAPICalls(bot)
 
 	err := bot.setBotCommands(context.Background())
@@ -208,30 +211,7 @@ func TestTelegramSetBotCommands(t *testing.T) {
 	require.Contains(t, telegramCommandNames(commands), "add")
 }
 
-func newTestTelegramBot(t *testing.T, repo *mockRepo) *TelegramBotController {
-	t.Helper()
-
-	config := &domain.RemoteConfig{
-		TelegramBotToken:       "test-token",
-		TelegramAllowedChatIDs: []int64{1234},
-	}
-	bot, err := NewTelegramBotController(config, newTestQueueManager(repo), nil, nil, nil, logger.Nop())
-	require.NoError(t, err)
-
-	bot.client = &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":77}}`)),
-				Header:     make(http.Header),
-				Request:    req,
-			}, nil
-		}),
-	}
-	return bot
-}
-
-func recordTelegramAPICalls(bot *TelegramBotController) *[]telegramAPICall {
+func recordTelegramAPICalls(bot *Controller) *[]telegramAPICall {
 	var calls []telegramAPICall
 	bot.client = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {

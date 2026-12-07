@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
 
@@ -122,7 +124,7 @@ func TestTelegramDeliveryErrorPersistsInControlMessage(t *testing.T) {
 	d := addBotTask(t, repo, "failed-upload", "Original file")
 	d.MarkCompleted(path)
 	require.NoError(t, repo.Update(d))
-	b.fileManifest = NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
+	b.fileManifest = app.NewFileManifestService(filepath.Dir(path), filepath.Dir(path))
 	base := b.client.Transport
 	b.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/sendDocument") {

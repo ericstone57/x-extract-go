@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"fmt"
@@ -24,7 +24,7 @@ func conciseTaskName(d *domain.Download) string {
 	}
 	return firstNonEmpty(accountFromURL(d.URL), platformLabel(d.Platform)) + " · " + truncateText(d.ID, 12)
 }
-func (b *TelegramBotController) renderPanel(s *botPanelState) (string, *telegramInlineKeyboardMarkup, error) {
+func (b *Controller) renderPanel(s *botPanelState) (string, *telegramInlineKeyboardMarkup, error) {
 	var lines []string
 	rows := [][]telegramInlineKeyboardButton{}
 	s.Rows = nil

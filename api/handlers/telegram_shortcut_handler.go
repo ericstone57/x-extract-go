@@ -97,7 +97,7 @@ func (h *TelegramShortcutHandler) SendMessage(c *gin.Context) {
 }
 
 func (h *TelegramShortcutHandler) queueLinksFromText(text string) ([]gin.H, []string) {
-	urls := app.ExtractURLs(text)
+	urls := domain.ExtractURLs(text)
 	queued := make([]gin.H, 0, len(urls))
 	var skipped []string
 

@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/telegrambot"
@@ -22,12 +23,13 @@ import (
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
-// TelegramBotController turns Telegram messages into queue operations.
-type TelegramBotController struct {
+// Controller turns Telegram messages and inline-button callbacks into queue operations.
+type Controller struct {
 	config       *domain.RemoteConfig
-	queueMgr     *QueueManager
-	downloadMgr  *DownloadManager
-	fileManifest *FileManifestService
+	queueMgr     *app.QueueManager
+	downloadMgr  *app.DownloadManager
+	fileManifest *app.FileManifestService
+	panelStore   domain.TelegramPanelRepository
 	events       *events.Bus
 	logger       *slog.Logger
 	client       *http.Client
@@ -38,15 +40,16 @@ type TelegramBotController struct {
 	offset       int64
 }
 
-// NewTelegramBotController creates a Telegram remote-control worker.
-func NewTelegramBotController(
+// NewController creates a Telegram remote-control worker.
+func NewController(
 	config *domain.RemoteConfig,
-	queueMgr *QueueManager,
-	downloadMgr *DownloadManager,
-	fileManifest *FileManifestService,
+	queueMgr *app.QueueManager,
+	downloadMgr *app.DownloadManager,
+	fileManifest *app.FileManifestService,
+	panelStore domain.TelegramPanelRepository,
 	bus *events.Bus,
 	logger *slog.Logger,
-) (*TelegramBotController, error) {
+) (*Controller, error) {
 	allowedChats := make(map[int64]bool)
 	for _, chatID := range config.TelegramAllowedChatIDs {
 		allowedChats[chatID] = true
@@ -62,11 +65,12 @@ func NewTelegramBotController(
 		return nil, fmt.Errorf("telegram bot requires at least one allowed chat ID")
 	}
 
-	return &TelegramBotController{
+	return &Controller{
 		config:       config,
 		queueMgr:     queueMgr,
 		downloadMgr:  downloadMgr,
 		fileManifest: fileManifest,
+		panelStore:   panelStore,
 		events:       bus,
 		logger:       logger,
 		client:       &http.Client{Timeout: 5 * time.Minute},
@@ -77,7 +81,7 @@ func NewTelegramBotController(
 
 // Run starts Telegram long polling and status-change notifications.
 // It waits for in-flight update handlers to finish before returning.
-func (b *TelegramBotController) Run(ctx context.Context) error {
+func (b *Controller) Run(ctx context.Context) error {
 	defer b.handlerWg.Wait()
 	b.logger.Info("Starting Telegram remote-control bot")
 	if err := b.setBotCommands(ctx); err != nil {
@@ -124,7 +128,7 @@ func (b *TelegramBotController) Run(ctx context.Context) error {
 	}
 }
 
-func (b *TelegramBotController) dispatchUpdate(ctx context.Context, update telegramUpdate) {
+func (b *Controller) dispatchUpdate(ctx context.Context, update telegramUpdate) {
 	b.handlerWg.Add(1)
 	go func() {
 		defer b.handlerWg.Done()
@@ -134,7 +138,7 @@ func (b *TelegramBotController) dispatchUpdate(ctx context.Context, update teleg
 	}()
 }
 
-func (b *TelegramBotController) handleUpdate(ctx context.Context, update telegramUpdate) {
+func (b *Controller) handleUpdate(ctx context.Context, update telegramUpdate) {
 	if update.CallbackQuery != nil {
 		if err := b.handleCallbackQuery(ctx, *update.CallbackQuery); err != nil {
 			b.logger.Warn("Telegram callback handling failed", slog.Any("error", err))
@@ -149,7 +153,7 @@ func (b *TelegramBotController) handleUpdate(ctx context.Context, update telegra
 	}
 }
 
-func (b *TelegramBotController) handleMessage(ctx context.Context, message telegramMessage) error {
+func (b *Controller) handleMessage(ctx context.Context, message telegramMessage) error {
 	if !b.allowedChats[message.Chat.ID] {
 		return nil
 	}
@@ -166,7 +170,7 @@ func (b *TelegramBotController) handleMessage(ctx context.Context, message teleg
 	}
 	return b.handleNaturalInput(ctx, message.Chat.ID, text)
 }
-func (b *TelegramBotController) handleCommand(ctx context.Context, chatID int64, text string) error {
+func (b *Controller) handleCommand(ctx context.Context, chatID int64, text string) error {
 	if !b.allowedChats[chatID] {
 		return nil
 	}
@@ -214,16 +218,16 @@ func (b *TelegramBotController) handleCommand(ctx context.Context, chatID int64,
 		return b.handleNaturalInput(ctx, chatID, text)
 	}
 }
-func (b *TelegramBotController) handleCallbackQuery(ctx context.Context, callback telegramCallbackQuery) error {
+func (b *Controller) handleCallbackQuery(ctx context.Context, callback telegramCallbackQuery) error {
 	return b.handlePanelCallback(ctx, callback)
 }
 
-func (b *TelegramBotController) addLinksFromText(ctx context.Context, chatID int64, text string) error {
-	urls := ExtractURLs(text)
+func (b *Controller) addLinksFromText(ctx context.Context, chatID int64, text string) error {
+	urls := domain.ExtractURLs(text)
 	return b.addLinks(ctx, chatID, urls)
 }
 
-func (b *TelegramBotController) addLinks(ctx context.Context, chatID int64, urls []string) error {
+func (b *Controller) addLinks(ctx context.Context, chatID int64, urls []string) error {
 	if len(urls) == 0 {
 		return b.showPanel(ctx, chatID, botPanelState{View: "help", Notice: "Paste or forward a post link to download it."})
 	}
@@ -232,8 +236,8 @@ func (b *TelegramBotController) addLinks(ctx context.Context, chatID int64, urls
 	}
 	state := botPanelState{View: "batch"}
 	for _, rawURL := range urls {
-		d, err := b.queueMgr.Submit(SubmitRequest{URL: rawURL})
-		if errors.Is(err, ErrInvalidLink) {
+		d, err := b.queueMgr.Submit(app.SubmitRequest{URL: rawURL})
+		if errors.Is(err, app.ErrInvalidLink) {
 			state.Notice += "Unsupported link: " + truncateText(rawURL, 120) + "\n"
 			continue
 		}
@@ -249,20 +253,20 @@ func (b *TelegramBotController) addLinks(ctx context.Context, chatID int64, urls
 	}
 	return b.showPanel(ctx, chatID, state)
 }
-func (b *TelegramBotController) sendQueueStatus(ctx context.Context, chatID int64) error {
+func (b *Controller) sendQueueStatus(ctx context.Context, chatID int64) error {
 	return b.showPanel(ctx, chatID, botPanelState{View: "tasks"})
 }
-func (b *TelegramBotController) sendDownloadStatus(ctx context.Context, chatID int64, id string) error {
+func (b *Controller) sendDownloadStatus(ctx context.Context, chatID int64, id string) error {
 	return b.showPanel(ctx, chatID, botPanelState{View: "task", TaskID: id})
 }
-func (b *TelegramBotController) sendFileList(ctx context.Context, chatID int64, id string) error {
+func (b *Controller) sendFileList(ctx context.Context, chatID int64, id string) error {
 	return b.showPanel(ctx, chatID, botPanelState{View: "files", TaskID: id})
 }
-func (b *TelegramBotController) sendFiles(ctx context.Context, chatID int64, id string, ids []string) error {
+func (b *Controller) sendFiles(ctx context.Context, chatID int64, id string, ids []string) error {
 	return b.deliverFiles(ctx, chatID, id, ids, "")
 }
 
-func (b *TelegramBotController) completedFiles(ctx context.Context, id string) (*domain.Download, []domain.DownloadFile, error) {
+func (b *Controller) completedFiles(ctx context.Context, id string) (*domain.Download, []domain.DownloadFile, error) {
 	download, err := b.queueMgr.GetDownload(id)
 	if err != nil || download == nil {
 		return nil, nil, fmt.Errorf("download not found")
@@ -280,7 +284,7 @@ func (b *TelegramBotController) completedFiles(ctx context.Context, id string) (
 	return download, files, nil
 }
 
-func (b *TelegramBotController) downloadFiles(ctx context.Context, download *domain.Download) ([]domain.DownloadFile, error) {
+func (b *Controller) downloadFiles(ctx context.Context, download *domain.Download) ([]domain.DownloadFile, error) {
 	if download.Status != domain.StatusCompleted {
 		return nil, nil
 	}
@@ -298,7 +302,7 @@ const panelRefreshDelay = 2 * time.Second
 
 // followTaskEvents refreshes the existing control message when tasks change.
 // It never sends new messages, so task events are not broadcast to chats.
-func (b *TelegramBotController) followTaskEvents(ctx context.Context) {
+func (b *Controller) followTaskEvents(ctx context.Context) {
 	ch, stop := b.events.Subscribe(64)
 	defer stop()
 	var due <-chan time.Time
@@ -322,11 +326,11 @@ func (b *TelegramBotController) followTaskEvents(ctx context.Context) {
 	}
 }
 
-func (b *TelegramBotController) botAPI() *telegrambot.Client {
+func (b *Controller) botAPI() *telegrambot.Client {
 	return telegrambot.NewClient(b.config.TelegramBotToken, b.client)
 }
 
-func (b *TelegramBotController) getUpdates(ctx context.Context) ([]telegramUpdate, error) {
+func (b *Controller) getUpdates(ctx context.Context) ([]telegramUpdate, error) {
 	values := url.Values{}
 	if b.offset > 0 {
 		values.Set("offset", strconv.FormatInt(b.offset, 10))
@@ -345,7 +349,7 @@ func (b *TelegramBotController) getUpdates(ctx context.Context) ([]telegramUpdat
 	return updates, nil
 }
 
-func (b *TelegramBotController) answerCallbackQuery(ctx context.Context, callbackID string, text string, showAlert bool) error {
+func (b *Controller) answerCallbackQuery(ctx context.Context, callbackID string, text string, showAlert bool) error {
 	payload := map[string]interface{}{
 		"callback_query_id": callbackID,
 		"text":              text,
@@ -354,7 +358,7 @@ func (b *TelegramBotController) answerCallbackQuery(ctx context.Context, callbac
 	return b.botAPI().CallJSON(ctx, "answerCallbackQuery", payload, nil)
 }
 
-func (b *TelegramBotController) setBotCommands(ctx context.Context) error {
+func (b *Controller) setBotCommands(ctx context.Context) error {
 	payload := map[string]interface{}{
 		"commands": botCommands(),
 	}
@@ -363,7 +367,7 @@ func (b *TelegramBotController) setBotCommands(ctx context.Context) error {
 
 // sendDocument bounds both network and mounted-volume access. A stalled worker
 // retains its slot until it exits; later requests cannot create more stuck reads.
-func (b *TelegramBotController) sendDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
+func (b *Controller) sendDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	select {
@@ -386,7 +390,7 @@ func (b *TelegramBotController) sendDocument(ctx context.Context, chatID int64, 
 	}
 }
 
-func (b *TelegramBotController) uploadDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
+func (b *Controller) uploadDocument(ctx context.Context, chatID int64, file domain.DownloadFile) error {
 	p := b.panel(chatID)
 	p.mu.Lock()
 	controlID := p.record.MessageID
@@ -421,26 +425,6 @@ func (b *TelegramBotController) uploadDocument(ctx context.Context, chatID int64
 	return &botDeliveryError{Reason: "The connection to Telegram failed or file reading stopped. Check the network and Eagle drive."}
 }
 
-// ExtractURLs returns the distinct http(s) links in text, without trailing
-// punctuation, in order of appearance.
-func ExtractURLs(text string) []string {
-	matches := urlPattern.FindAllString(text, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(matches))
-	urls := make([]string, 0, len(matches))
-	for _, match := range matches {
-		cleaned := strings.TrimRight(match, ".,;:!?)]}")
-		if cleaned == "" || seen[cleaned] {
-			continue
-		}
-		seen[cleaned] = true
-		urls = append(urls, cleaned)
-	}
-	return urls
-}
-
 func extractMessageURLs(message telegramMessage) []string {
 	seen := make(map[string]bool)
 	var urls []string
@@ -453,10 +437,10 @@ func extractMessageURLs(message telegramMessage) []string {
 		seen[cleaned] = true
 		urls = append(urls, cleaned)
 	}
-	for _, rawURL := range ExtractURLs(message.Text) {
+	for _, rawURL := range domain.ExtractURLs(message.Text) {
 		add(rawURL)
 	}
-	for _, rawURL := range ExtractURLs(message.Caption) {
+	for _, rawURL := range domain.ExtractURLs(message.Caption) {
 		add(rawURL)
 	}
 	for _, rawURL := range extractEntityURLs(message.Text, message.Entities) {

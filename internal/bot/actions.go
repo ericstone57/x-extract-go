@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/domain"
 )
 
-func (b *TelegramBotController) handleNaturalInput(ctx context.Context, chatID int64, text string) error {
+func (b *Controller) handleNaturalInput(ctx context.Context, chatID int64, text string) error {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	switch lower {
 	case "", "help", "hi", "hello":
@@ -51,7 +51,7 @@ func (b *TelegramBotController) handleNaturalInput(ctx context.Context, chatID i
 	}
 	return b.showPanel(ctx, chatID, botPanelState{View: view, Search: text})
 }
-func (b *TelegramBotController) handlePanelCallback(ctx context.Context, c telegramCallbackQuery) error {
+func (b *Controller) handlePanelCallback(ctx context.Context, c telegramCallbackQuery) error {
 	if c.Message == nil {
 		return b.answerCallbackQuery(ctx, c.ID, "This message is no longer available.", false)
 	}
@@ -219,7 +219,7 @@ func (b *TelegramBotController) handlePanelCallback(ctx context.Context, c teleg
 	p.mu.Unlock()
 	return err
 }
-func (b *TelegramBotController) changeTask(ctx context.Context, chatID int64, id, action string) error {
+func (b *Controller) changeTask(ctx context.Context, chatID int64, id, action string) error {
 	notice := ""
 	var err error
 	if b.downloadMgr == nil {
@@ -234,7 +234,7 @@ func (b *TelegramBotController) changeTask(ctx context.Context, chatID int64, id
 	}
 	return b.showPanel(ctx, chatID, botPanelState{View: "task", TaskID: id, Notice: notice})
 }
-func (b *TelegramBotController) checkAvailable(ctx context.Context, chatID int64, id, version string) error {
+func (b *Controller) checkAvailable(ctx context.Context, chatID int64, id, version string) error {
 	p := b.panel(chatID)
 	p.mu.Lock()
 	if err := b.loadPanel(p, chatID); err != nil {
@@ -279,7 +279,7 @@ func containsKey(keys []string, key string) bool {
 	}
 	return false
 }
-func (b *TelegramBotController) deliverFiles(ctx context.Context, chatID int64, id string, ids []string, version string) error {
+func (b *Controller) deliverFiles(ctx context.Context, chatID int64, id string, ids []string, version string) error {
 	if !b.allowedChats[chatID] {
 		return nil
 	}

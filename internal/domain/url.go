@@ -2,8 +2,31 @@ package domain
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var urlPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
+
+// ExtractURLs returns the distinct http(s) links in text, without trailing
+// punctuation, in order of appearance.
+func ExtractURLs(text string) []string {
+	matches := urlPattern.FindAllString(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	urls := make([]string, 0, len(matches))
+	for _, match := range matches {
+		cleaned := strings.TrimRight(match, ".,;:!?)]}")
+		if cleaned == "" || seen[cleaned] {
+			continue
+		}
+		seen[cleaned] = true
+		urls = append(urls, cleaned)
+	}
+	return urls
+}
 
 // CanonicalSourceURL normalizes a URL for source comparisons. When stripQuery
 // is true, all query parameters are removed.

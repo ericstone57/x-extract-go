@@ -1,4 +1,4 @@
-package app
+package bot
 
 import (
 	"context"
@@ -68,19 +68,19 @@ func (e *telegramAPIError) Error() string {
 	return fmt.Sprintf("Telegram %d: %s", e.Code, e.Description)
 }
 
-func (b *TelegramBotController) panel(chatID int64) *botPanelRuntime {
+func (b *Controller) panel(chatID int64) *botPanelRuntime {
 	v, _ := b.panels.LoadOrStore(chatID, &botPanelRuntime{})
 	return v.(*botPanelRuntime)
 }
 
 // Call with the chat mutex held. Persisted deliveries are never resumed automatically.
-func (b *TelegramBotController) loadPanel(p *botPanelRuntime, chatID int64) error {
+func (b *Controller) loadPanel(p *botPanelRuntime, chatID int64) error {
 	if p.loaded {
 		return nil
 	}
 	p.record.ChatID = chatID
-	if store, ok := b.queueMgr.repo.(domain.TelegramPanelRepository); ok {
-		rec, err := store.LoadTelegramPanel(chatID)
+	if b.panelStore != nil {
+		rec, err := b.panelStore.LoadTelegramPanel(chatID)
 		if err != nil {
 			return err
 		}
@@ -99,19 +99,19 @@ func (b *TelegramBotController) loadPanel(p *botPanelRuntime, chatID int64) erro
 	p.loaded = true
 	return nil
 }
-func (b *TelegramBotController) savePanel(p *botPanelRuntime) error {
+func (b *Controller) savePanel(p *botPanelRuntime) error {
 	data, err := json.Marshal(p.state)
 	if err != nil {
 		return err
 	}
 	p.record.State = string(data)
 	p.record.UpdatedAt = time.Now()
-	if store, ok := b.queueMgr.repo.(domain.TelegramPanelRepository); ok {
-		return store.SaveTelegramPanel(&p.record)
+	if b.panelStore != nil {
+		return b.panelStore.SaveTelegramPanel(&p.record)
 	}
 	return nil
 }
-func (b *TelegramBotController) showPanel(ctx context.Context, chatID int64, state botPanelState) error {
+func (b *Controller) showPanel(ctx context.Context, chatID int64, state botPanelState) error {
 	if !b.allowedChats[chatID] {
 		return nil
 	}
@@ -131,7 +131,7 @@ func (b *TelegramBotController) showPanel(ctx context.Context, chatID int64, sta
 	p.state = state
 	return b.publishPanel(ctx, p, true)
 }
-func (b *TelegramBotController) refreshPanel(ctx context.Context, chatID int64) error {
+func (b *Controller) refreshPanel(ctx context.Context, chatID int64) error {
 	p := b.panel(chatID)
 	if !p.mu.TryLock() {
 		return nil
@@ -149,7 +149,7 @@ func (b *TelegramBotController) refreshPanel(ctx context.Context, chatID int64) 
 	}
 	return b.publishPanel(ctx, p, false)
 }
-func (b *TelegramBotController) panelRequest(ctx context.Context, method string, payload map[string]interface{}) (int64, error) {
+func (b *Controller) panelRequest(ctx context.Context, method string, payload map[string]interface{}) (int64, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var message struct {
@@ -167,7 +167,7 @@ func (b *TelegramBotController) panelRequest(ctx context.Context, method string,
 	}
 	return message.ID, nil
 }
-func (b *TelegramBotController) publishPanel(ctx context.Context, p *botPanelRuntime, allowCreate bool) error {
+func (b *Controller) publishPanel(ctx context.Context, p *botPanelRuntime, allowCreate bool) error {
 	reply, _ := ctx.Value(botReplyContextKey{}).(*botReplyRequest)
 	newReply := allowCreate && reply != nil && !reply.responded
 	if p.state.Version == "" {
