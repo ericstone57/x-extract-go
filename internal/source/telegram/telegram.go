@@ -529,7 +529,7 @@ func (d *Source) extractMessageContent(ctx context.Context, url string) (*Telegr
 			}
 
 			// Export all messages from channel, but only save NEW ones
-			if err := d.exportAndSaveNewMessages(ctx, channel, cachedIDs); err != nil {
+			if err := d.exportAndCacheChannel(ctx, channel, cachedIDs); err != nil {
 				if d.eventLogger != nil {
 					d.eventLogger.LogAppError("Failed to export and save new messages", slog.Any("error", err))
 				}
@@ -549,7 +549,7 @@ func (d *Source) extractMessageContent(ctx context.Context, url string) (*Telegr
 					slog.String("message_id", messageID),
 					slog.String("action", "Exporting all messages from channel and caching"))
 			}
-			if err := d.exportAndCacheAllMessages(ctx, channel); err != nil {
+			if err := d.exportAndCacheChannel(ctx, channel, nil); err != nil {
 				if d.eventLogger != nil {
 					d.eventLogger.LogAppError("Failed to export channel for cache", slog.Any("error", err))
 				}
@@ -567,17 +567,17 @@ func (d *Source) extractMessageContent(ctx context.Context, url string) (*Telegr
 	return nil, exportErr
 }
 
-// exportAndSaveNewMessages exports all messages from a channel but only saves
-// messages that are not already in the cache. This is used when we have partial
-// cache and want to add new messages without re-exporting cached ones.
-// Note: tdl doesn't support date-based filtering via -j flag (it's for journal ID),
-// so we export all messages and filter client-side.
-func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, cachedIDs map[string]bool) error {
-	// Create temp file for export in incoming directory
-	tempFile := filepath.Join(d.incomingDir, fmt.Sprintf("export_new_%s.json", channel))
+// exportAndCacheChannel exports all messages from a channel and caches them.
+// When skipIDs is non-nil, messages already present in skipIDs are skipped
+// (tdl has no date-based export filter, so incremental caching filters client-side).
+func (d *Source) exportAndCacheChannel(ctx context.Context, channel string, skipIDs map[string]bool) error {
+	prefix := "export_all"
+	if skipIDs != nil {
+		prefix = "export_new"
+	}
+	tempFile := filepath.Join(d.incomingDir, fmt.Sprintf("%s_%s.json", prefix, channel))
 	defer os.Remove(tempFile)
 
-	// Build tdl chat export command for ALL messages
 	args := append(d.tdlBaseArgs(),
 		"chat", "export",
 		"-c", channel,
@@ -586,14 +586,12 @@ func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, c
 		"-o", tempFile,
 	)
 
-	// Execute tdl chat export
 	cmd := exec.CommandContext(ctx, d.config.TDLBinary, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to export channel: %w, output: %s", err, string(output))
 	}
 
-	// Read and parse the export file
 	data, err := os.ReadFile(tempFile)
 	if err != nil {
 		return fmt.Errorf("failed to read export file: %w", err)
@@ -604,109 +602,46 @@ func (d *Source) exportAndSaveNewMessages(ctx context.Context, channel string, c
 		return fmt.Errorf("failed to parse export data: %w", err)
 	}
 
-	// Filter and convert only NEW messages (not in cache)
-	newCaches := make([]domain.TelegramMessageCache, 0, len(exportData.Messages))
-	newCount := 0
+	caches := make([]domain.TelegramMessageCache, 0, len(exportData.Messages))
 	for _, msg := range exportData.Messages {
-		msgID := fmt.Sprintf("%d", msg.ID)
-		if cachedIDs[msgID] {
-			// Already cached, skip
+		msgID := strconv.Itoa(msg.ID)
+		if skipIDs[msgID] {
 			continue
 		}
-		cache := domain.TelegramMessageCache{
+		caches = append(caches, domain.TelegramMessageCache{
 			ChannelID: channel,
 			MessageID: msgID,
 			Text:      msg.Text,
 			Date:      msg.Date,
 			SenderID:  formatSenderID(msg.Raw),
 			GroupedID: formatGroupedID(msg.Raw),
-		}
-		newCaches = append(newCaches, cache)
-		newCount++
+		})
 	}
 
-	if len(newCaches) == 0 {
-		// No new messages to save
-		if d.eventLogger != nil {
+	if len(caches) == 0 {
+		if d.eventLogger != nil && skipIDs != nil {
 			d.eventLogger.LogQueueEvent("telegram_no_new_messages",
 				slog.String("channel", channel),
-				slog.Int("cached_count", len(cachedIDs)))
+				slog.Int("cached_count", len(skipIDs)))
 		}
 		return nil
 	}
 
-	// Bulk save only new messages to cache
-	if err := d.messageCacheRepo.SaveMessages(newCaches); err != nil {
-		return fmt.Errorf("failed to save new message cache: %w", err)
-	}
-
-	if d.eventLogger != nil {
-		d.eventLogger.LogQueueEvent("telegram_new_messages_cached",
-			slog.String("channel", channel),
-			slog.Int("new_messages_cached", newCount),
-			slog.Int("total_cached_before", len(cachedIDs)))
-	}
-
-	return nil
-}
-
-// exportAndCacheAllMessages exports ALL messages from a channel and saves them to cache
-// This is used when there's no existing cache for the channel
-func (d *Source) exportAndCacheAllMessages(ctx context.Context, channel string) error {
-	// Create temp file for export in incoming directory
-	tempFile := filepath.Join(d.incomingDir, fmt.Sprintf("export_all_%s.json", channel))
-	defer os.Remove(tempFile)
-
-	// Build tdl chat export command for ALL messages
-	args := append(d.tdlBaseArgs(),
-		"chat", "export",
-		"-c", channel,
-		"--with-content",
-		"--raw",
-		"-o", tempFile,
-	)
-
-	// Execute tdl chat export
-	cmd := exec.CommandContext(ctx, d.config.TDLBinary, args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to export channel: %w, output: %s", err, string(output))
-	}
-
-	// Read and parse the export file
-	data, err := os.ReadFile(tempFile)
-	if err != nil {
-		return fmt.Errorf("failed to read export file: %w", err)
-	}
-
-	var exportData TelegramExportData
-	if err := json.Unmarshal(data, &exportData); err != nil {
-		return fmt.Errorf("failed to parse export data: %w", err)
-	}
-
-	// Convert all messages to cache entries
-	caches := make([]domain.TelegramMessageCache, 0, len(exportData.Messages))
-	for _, msg := range exportData.Messages {
-		cache := domain.TelegramMessageCache{
-			ChannelID: channel,
-			MessageID: fmt.Sprintf("%d", msg.ID),
-			Text:      msg.Text,
-			Date:      msg.Date,
-			SenderID:  formatSenderID(msg.Raw),
-			GroupedID: formatGroupedID(msg.Raw),
-		}
-		caches = append(caches, cache)
-	}
-
-	// Bulk save all messages to cache
 	if err := d.messageCacheRepo.SaveMessages(caches); err != nil {
 		return fmt.Errorf("failed to save message cache: %w", err)
 	}
 
 	if d.eventLogger != nil {
-		d.eventLogger.LogQueueEvent("telegram_all_messages_cached",
-			slog.String("channel", channel),
-			slog.Int("messages_cached", len(caches)))
+		if skipIDs != nil {
+			d.eventLogger.LogQueueEvent("telegram_new_messages_cached",
+				slog.String("channel", channel),
+				slog.Int("new_messages_cached", len(caches)),
+				slog.Int("total_cached_before", len(skipIDs)))
+		} else {
+			d.eventLogger.LogQueueEvent("telegram_all_messages_cached",
+				slog.String("channel", channel),
+				slog.Int("messages_cached", len(caches)))
+		}
 	}
 
 	return nil

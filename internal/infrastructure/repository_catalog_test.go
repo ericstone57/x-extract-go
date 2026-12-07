@@ -86,7 +86,7 @@ func TestCatalogCursorAndTitle(t *testing.T) {
 	page, err := r.QueryTasks(domain.CatalogQuery{Search: d.ID})
 	require.NoError(t, err)
 	require.Equal(t, domain.StatusQueued, page.Items[0].Status)
-	require.Equal(t, "channel · 123", DisplayTitle(&domain.Download{URL: "https://t.me/channel/123", Platform: domain.PlatformTelegram, Metadata: `{"title":"channel_123_video"}`}))
+	require.Equal(t, "channel · 123", domain.DisplayTitle(&domain.Download{URL: "https://t.me/channel/123", Platform: domain.PlatformTelegram, Metadata: `{"title":"channel_123_video"}`}))
 }
 func TestCaptionExcerptFallbacks(t *testing.T) {
 	for _, tc := range []struct {
@@ -98,7 +98,7 @@ func TestCaptionExcerptFallbacks(t *testing.T) {
 		{domain.PlatformInstagram, `{"title":"random-generated-asset", "description":"A real caption https://example.com"}`, "A real caption"},
 	} {
 		d := &domain.Download{ID: "id", Platform: tc.platform, Metadata: tc.meta, URL: "https://example.com/author/123"}
-		require.Equal(t, tc.want, DisplayTitle(d))
+		require.Equal(t, tc.want, domain.DisplayTitle(d))
 	}
 }
 

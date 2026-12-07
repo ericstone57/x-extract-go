@@ -516,20 +516,7 @@ func telegramEntitySubstring(text string, offset int, length int) string {
 }
 
 func selectDownloadFiles(files []domain.DownloadFile, ids []string) []domain.DownloadFile {
-	if len(ids) == 0 {
-		return files
-	}
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-	selected := make([]domain.DownloadFile, 0, len(ids))
-	for _, file := range files {
-		if wanted[file.ID] {
-			selected = append(selected, file)
-		}
-	}
-	return selected
+	return domain.SelectFiles(files, ids)
 }
 
 func accountFromURL(rawURL string) string {

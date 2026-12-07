@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 // telegramMessageLookup reads the Telegram message cache.
@@ -58,7 +59,7 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 			continue
 		}
 		path := filepath.Join(completedDir, name)
-		metadata, ok := readJSONObject(path)
+		metadata, ok := source.ReadJSONMap(path)
 		if desc, _ := metadata["description"].(string); !ok || desc != "" {
 			continue
 		}
@@ -112,15 +113,6 @@ func (dm *DownloadManager) RepairTelegramCaptions(dryRun bool) (*CaptionRepairRe
 		result.Tasks = append(result.Tasks, dl.ID)
 	}
 	return result, nil
-}
-
-func readJSONObject(path string) (map[string]interface{}, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	var object map[string]interface{}
-	return object, json.Unmarshal(data, &object) == nil && object != nil
 }
 
 // extractChannelIDFromFilename extracts the channel ID from a Telegram filename.

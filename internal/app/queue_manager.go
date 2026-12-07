@@ -304,11 +304,7 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 
 // importedCopy is where an Eagle import moves a completed file.
 func (qm *QueueManager) importedCopy(path string) string {
-	subdir := qm.ImportedSubdir
-	if subdir == "" {
-		subdir = domain.DefaultImportedSubdir
-	}
-	return filepath.Join(filepath.Dir(path), subdir, filepath.Base(path))
+	return filepath.Join(filepath.Dir(path), domain.ImportedSubdirOrDefault(qm.ImportedSubdir), filepath.Base(path))
 }
 
 // GetDownload retrieves a download by ID

@@ -1,6 +1,10 @@
 package domain
 
 import (
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -145,3 +149,90 @@ func ValidateMode(mode DownloadMode) bool {
 // MetadataKeyGalleryFilters is the JSON key used to store gallery-dl filter options
 // in Download.Metadata. QueueManager.Submit writes it; the gallery-dl source reads it.
 const MetadataKeyGalleryFilters = "gallerydl_filters"
+
+// ParseMetadata decodes Download.Metadata into a MediaMetadata struct,
+// returning a zero value when empty or malformed.
+func (d *Download) ParseMetadata() MediaMetadata {
+	if d == nil || strings.TrimSpace(d.Metadata) == "" {
+		return MediaMetadata{}
+	}
+	var meta MediaMetadata
+	_ = json.Unmarshal([]byte(d.Metadata), &meta)
+	return meta
+}
+
+// SelectFiles filters files to those whose ID is in ids. An empty ids slice
+// returns all files unchanged.
+func SelectFiles(files []DownloadFile, ids []string) []DownloadFile {
+	if len(ids) == 0 {
+		return files
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	selected := make([]DownloadFile, 0, len(ids))
+	for _, file := range files {
+		if wanted[file.ID] {
+			selected = append(selected, file)
+		}
+	}
+	return selected
+}
+
+var displayURLPattern = regexp.MustCompile(`(?i)https?://[^\s]+`)
+
+func shortDisplayText(s string, limit int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > limit {
+		return string(r[:limit]) + "…"
+	}
+	return s
+}
+
+func captionExcerpt(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		clean := strings.TrimSpace(displayURLPattern.ReplaceAllString(line, ""))
+		if clean != "" {
+			return shortDisplayText(clean, 120)
+		}
+	}
+	return ""
+}
+
+// DisplayTitle derives a human-readable title for a task, preferring post
+// caption content on titleless social posts while retaining raw metadata.
+func DisplayTitle(d *Download) string {
+	meta := d.ParseMetadata()
+	title, description := strings.TrimSpace(meta.Title), strings.TrimSpace(meta.Description)
+	social := d.Platform == PlatformTelegram || d.Platform == PlatformX || d.Platform == PlatformThreads || d.Platform == PlatformInstagram
+	if social {
+		if excerpt := captionExcerpt(description); excerpt != "" {
+			return excerpt
+		}
+	}
+	generated := d.Platform == PlatformTelegram && strings.Count(title, "_") >= 2
+	if d.Platform == PlatformInstagram && len(title) > 60 && !strings.ContainsAny(title, " \n") {
+		generated = true
+	}
+	if title != "" && !generated {
+		if excerpt := captionExcerpt(title); excerpt != "" {
+			return excerpt
+		}
+	}
+	u, err := url.Parse(d.URL)
+	if err == nil && u.Hostname() != "" {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		post := parts[len(parts)-1]
+		source := meta.Uploader
+		if source == "" {
+			source = u.Hostname()
+			if len(parts) > 1 && parts[0] != "c" {
+				source = parts[0]
+			}
+		}
+		return shortDisplayText(source+" · "+post, 160)
+	}
+	return "Download " + d.ID
+}

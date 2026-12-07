@@ -3,6 +3,10 @@
 # ~/.config/x-extract-go/config.yaml.
 #
 # You can override settings by creating a config.yaml in your base_dir/config/ folder.
+#
+# Any key can also be set with an environment variable named XEXTRACT_ plus
+# the key path in capitals, dots as underscores; the variable wins:
+#   XEXTRACT_SERVER_PORT=8080   XEXTRACT_REMOTE_AUTH_TOKEN=...
 
 # Server settings
 server:

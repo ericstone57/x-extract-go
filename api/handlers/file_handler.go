@@ -105,7 +105,7 @@ func (h *FileHandler) SendFiles(c *gin.Context) {
 		}
 	}
 
-	selected := selectFiles(files, req.FileIDs)
+	selected := domain.SelectFiles(files, req.FileIDs)
 	if len(selected) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no matching files to send"})
 		return
@@ -166,25 +166,6 @@ func (h *FileHandler) resolveFile(c *gin.Context) (domain.DownloadFile, bool) {
 
 	c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
 	return domain.DownloadFile{}, false
-}
-
-func selectFiles(files []domain.DownloadFile, ids []string) []domain.DownloadFile {
-	if len(ids) == 0 {
-		return files
-	}
-
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-
-	selected := make([]domain.DownloadFile, 0, len(ids))
-	for _, file := range files {
-		if wanted[file.ID] {
-			selected = append(selected, file)
-		}
-	}
-	return selected
 }
 
 // sendChatID is where the dashboard's send action delivers files:

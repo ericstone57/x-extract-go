@@ -175,6 +175,14 @@ type LoggingConfig struct {
 // relative to the completed directory.
 const DefaultImportedSubdir = "imported"
 
+// ImportedSubdirOrDefault returns subdir when non-empty, otherwise DefaultImportedSubdir.
+func ImportedSubdirOrDefault(subdir string) string {
+	if subdir != "" {
+		return subdir
+	}
+	return DefaultImportedSubdir
+}
+
 // DefaultConfigDir returns the default configuration directory path
 // Follows XDG Base Directory Specification:
 // - Uses $XDG_CONFIG_HOME/x-extract-go if XDG_CONFIG_HOME is set

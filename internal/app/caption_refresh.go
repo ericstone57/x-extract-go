@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yourusername/x-extract-go/internal/domain"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 var (
@@ -134,7 +135,7 @@ func (i *EagleImporter) captionSidecars(download *domain.Download, caption strin
 			paths = append(paths, filepath.Join(i.completedDir, i.config.ImportedSubdir, filepath.Base(path)))
 		}
 		for _, path := range paths {
-			sidecar := strings.TrimSuffix(path, filepath.Ext(path)) + ".info.json"
+			sidecar := source.SidecarPath(path)
 			resolved, err := filepath.EvalSymlinks(sidecar)
 			if os.IsNotExist(err) {
 				continue

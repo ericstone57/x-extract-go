@@ -10,12 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/yourusername/x-extract-go/internal/app"
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
+	"github.com/yourusername/x-extract-go/internal/source"
 )
 
 // newEagleClient creates an Eagle Web API v2 client from config.
@@ -101,7 +101,7 @@ to actually rename items via Eagle's API.`,
 		seenNames := make(map[string]int) // Track proposed names to avoid collisions
 
 		for _, item := range items {
-			issues, proposed := analyzeItemName(item.Name, maxLen)
+			issues, proposed := source.AnalyzeFilename(item.Name, maxLen)
 			if len(issues) > 0 {
 				// Ensure unique proposed name
 				proposed = ensureUniqueName(proposed, seenNames)
@@ -395,109 +395,6 @@ func updateEagleItemName(libraryPath, itemID, newName string) error {
 	}
 
 	return nil
-}
-
-// illegalChars contains characters that are problematic for filesystems
-var illegalChars = []rune{'<', '>', ':', '"', '/', '\\', '|', '?', '*'}
-
-// analyzeItemName checks if a name has issues and returns the proposed sanitized name
-func analyzeItemName(name string, maxLen int) ([]string, string) {
-	var issues []string
-	proposed := name
-
-	// Check for empty name
-	if strings.TrimSpace(name) == "" {
-		issues = append(issues, "empty name")
-		return issues, "unnamed_item"
-	}
-
-	// Remove and track illegal characters
-	for _, c := range illegalChars {
-		if strings.ContainsRune(proposed, c) {
-			issues = append(issues, fmt.Sprintf("illegal char '%c'", c))
-			proposed = strings.ReplaceAll(proposed, string(c), "-")
-		}
-	}
-
-	// Check for trailing dots and spaces
-	if strings.HasSuffix(proposed, ".") || strings.HasSuffix(proposed, " ") {
-		issues = append(issues, "trailing dot/space")
-		proposed = strings.TrimRight(proposed, ". ")
-	}
-
-	// Check leading spaces
-	if strings.HasPrefix(proposed, " ") {
-		issues = append(issues, "leading space")
-		proposed = strings.TrimLeft(proposed, " ")
-	}
-
-	// Check length (using byte length, not rune count)
-	if len(proposed) > maxLen {
-		issues = append(issues, fmt.Sprintf("too long (%d bytes)", len(proposed)))
-		// Try to preserve extension but need to truncate at byte level
-		ext := filepath.Ext(proposed)
-		// Use "…" (ellipsis char, 3 bytes) instead of "..." to avoid triggering trailing dot detection
-		ellipsis := "…"
-		ellipsisLen := len(ellipsis) // 3 bytes in UTF-8
-		if ext != "" {
-			extLen := len(ext)
-			// Calculate safe byte length that won't cut UTF-8 characters
-			maxBaseLen := maxLen - extLen - ellipsisLen
-			if maxBaseLen < 1 {
-				maxBaseLen = 1
-			}
-			// Truncate the base name at byte level
-			baseName := strings.TrimSuffix(proposed, ext)
-			if len(baseName) > maxBaseLen {
-				// Find a safe truncation point - back up until we hit a valid UTF-8 rune
-				truncated := baseName[:maxBaseLen]
-				for len(truncated) > 0 {
-					if utf8.ValidString(truncated) {
-						break
-					}
-					truncated = truncated[:len(truncated)-1]
-				}
-				proposed = truncated + ellipsis + ext
-			} else {
-				proposed = baseName + ellipsis + ext
-			}
-		} else {
-			// No extension - truncate at safe byte boundary
-			truncated := proposed[:maxLen-ellipsisLen]
-			for len(truncated) > 0 {
-				if utf8.ValidString(truncated) {
-					break
-				}
-				truncated = truncated[:len(truncated)-1]
-			}
-			proposed = truncated + ellipsis
-		}
-	}
-
-	// Check for reserved Windows names
-	reserved := []string{"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-		"COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"}
-	base := strings.Split(proposed, ".")[0]
-	for _, r := range reserved {
-		if strings.EqualFold(base, r) {
-			issues = append(issues, fmt.Sprintf("reserved Windows name '%s'", r))
-			proposed = "_" + proposed
-			break
-		}
-	}
-
-	// Final cleanup - ensure not empty
-	if strings.TrimSpace(proposed) == "" {
-		proposed = "unnamed_item"
-		issues = []string{"name became empty after sanitization"}
-	}
-
-	// If sanitization produced the same name, no rename needed
-	if proposed == name {
-		return nil, name
-	}
-
-	return issues, proposed
 }
 
 // ensureUniqueName ensures the proposed name is unique by adding a counter suffix if needed

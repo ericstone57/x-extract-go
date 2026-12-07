@@ -16,7 +16,6 @@ import (
 
 	"github.com/yourusername/x-extract-go/internal/domain"
 	"github.com/yourusername/x-extract-go/internal/events"
-	"github.com/yourusername/x-extract-go/internal/infrastructure"
 )
 
 // Relay pulls tasks from a hosted queue into the local queue and reports
@@ -217,15 +216,12 @@ func (r *Relay) renewAll(ctx context.Context) {
 }
 
 func resultOf(d *domain.Download) relayResult {
-	result := relayResult{LocalID: d.ID, Title: infrastructure.DisplayTitle(d), Files: []string{}}
-	var meta struct {
-		Files []string `json:"files"`
+	result := relayResult{LocalID: d.ID, Title: domain.DisplayTitle(d), Files: []string{}}
+	files := d.ParseMetadata().Files
+	if len(files) == 0 && d.FilePath != "" {
+		files = []string{d.FilePath}
 	}
-	_ = json.Unmarshal([]byte(d.Metadata), &meta)
-	if len(meta.Files) == 0 && d.FilePath != "" {
-		meta.Files = []string{d.FilePath}
-	}
-	for _, f := range meta.Files {
+	for _, f := range files {
 		result.Files = append(result.Files, filepath.Base(f))
 	}
 	return result

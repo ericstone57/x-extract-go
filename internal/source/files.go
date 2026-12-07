@@ -109,78 +109,80 @@ func WriteInfoJSON(filePath string, meta *domain.MediaMetadata) error {
 		return fmt.Errorf("marshal info.json: %w", err)
 	}
 
-	metadataPath := strings.TrimSuffix(filePath, filepath.Ext(filePath)) + ".info.json"
+	metadataPath := SidecarPath(filePath)
 	return os.WriteFile(metadataPath, data, 0644)
 }
 
 // illegalFilenameChars contains characters that are problematic for filesystems.
 var illegalFilenameChars = []rune{'<', '>', ':', '"', '/', '\\', '|', '?', '*'}
 
-// SanitizeFilename sanitizes a filename for filesystem compatibility using the same
-// rules as the eagle-rename command. It:
-//   - Replaces illegal characters (< > : " / \ | ? *) with dashes
-//   - Trims leading spaces and trailing dots/spaces
-//   - Truncates names exceeding 180 bytes, appending "…" and preserving the extension
-//   - Prepends "_" to reserved Windows names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
-//
-// The sanitized name is returned unchanged when no modifications are needed.
-func SanitizeFilename(name string) string {
+var reservedWindowsNames = []string{
+	"CON", "PRN", "AUX", "NUL",
+	"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+	"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+
+// AnalyzeFilename checks name against filesystem compatibility rules and
+// returns the detected issues along with a sanitized name (at most maxLen bytes).
+// When no changes are needed, issues is nil and name is returned unchanged.
+func AnalyzeFilename(name string, maxLen int) ([]string, string) {
 	if strings.TrimSpace(name) == "" {
-		return "unnamed_item"
+		return []string{"empty name"}, "unnamed_item"
 	}
 
+	var issues []string
 	proposed := name
 
 	// Replace illegal characters with dashes.
 	for _, c := range illegalFilenameChars {
-		proposed = strings.ReplaceAll(proposed, string(c), "-")
+		if strings.ContainsRune(proposed, c) {
+			issues = append(issues, fmt.Sprintf("illegal char '%c'", c))
+			proposed = strings.ReplaceAll(proposed, string(c), "-")
+		}
 	}
 
 	// Trim trailing dots and spaces.
-	proposed = strings.TrimRight(proposed, ". ")
+	if strings.HasSuffix(proposed, ".") || strings.HasSuffix(proposed, " ") {
+		issues = append(issues, "trailing dot/space")
+		proposed = strings.TrimRight(proposed, ". ")
+	}
 
 	// Trim leading spaces.
-	proposed = strings.TrimLeft(proposed, " ")
+	if strings.HasPrefix(proposed, " ") {
+		issues = append(issues, "leading space")
+		proposed = strings.TrimLeft(proposed, " ")
+	}
 
-	// Truncate if exceeding 180 bytes, preserving the file extension.
-	const maxLen = 180
-	if len(proposed) > maxLen {
-		ellipsis := "…" // U+2026, 3 bytes in UTF-8
-		ellipsisLen := len(ellipsis)
+	// Truncate if exceeding maxLen bytes, preserving the file extension and valid UTF-8.
+	if maxLen > 0 && len(proposed) > maxLen {
+		issues = append(issues, fmt.Sprintf("too long (%d bytes)", len(proposed)))
+		const ellipsis = "…" // U+2026, 3 bytes in UTF-8
 		ext := filepath.Ext(proposed)
 		if ext != "" {
-			maxBaseLen := maxLen - len(ext) - ellipsisLen
+			maxBaseLen := maxLen - len(ext) - len(ellipsis)
 			if maxBaseLen < 1 {
 				maxBaseLen = 1
 			}
 			baseName := strings.TrimSuffix(proposed, ext)
 			if len(baseName) > maxBaseLen {
-				truncated := baseName[:maxBaseLen]
-				for len(truncated) > 0 && !utf8.ValidString(truncated) {
-					truncated = truncated[:len(truncated)-1]
-				}
-				proposed = truncated + ellipsis + ext
+				proposed = trimToValidUTF8(baseName[:maxBaseLen]) + ellipsis + ext
 			} else {
 				proposed = baseName + ellipsis + ext
 			}
 		} else {
-			truncated := proposed[:maxLen-ellipsisLen]
-			for len(truncated) > 0 && !utf8.ValidString(truncated) {
-				truncated = truncated[:len(truncated)-1]
+			cut := maxLen - len(ellipsis)
+			if cut < 0 {
+				cut = 0
 			}
-			proposed = truncated + ellipsis
+			proposed = trimToValidUTF8(proposed[:cut]) + ellipsis
 		}
 	}
 
 	// Prepend "_" to reserved Windows device names.
-	reserved := []string{
-		"CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-	}
 	base := strings.Split(proposed, ".")[0]
-	for _, r := range reserved {
+	for _, r := range reservedWindowsNames {
 		if strings.EqualFold(base, r) {
+			issues = append(issues, fmt.Sprintf("reserved Windows name '%s'", r))
 			proposed = "_" + proposed
 			break
 		}
@@ -188,9 +190,26 @@ func SanitizeFilename(name string) string {
 
 	// Final safety: if sanitization emptied the name, use a placeholder.
 	if strings.TrimSpace(proposed) == "" {
-		return "unnamed_item"
+		return []string{"name became empty after sanitization"}, "unnamed_item"
 	}
 
+	if proposed == name {
+		return nil, name
+	}
+	return issues, proposed
+}
+
+func trimToValidUTF8(s string) string {
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// SanitizeFilename sanitizes a filename for filesystem compatibility using
+// AnalyzeFilename with the default 180-byte limit.
+func SanitizeFilename(name string) string {
+	_, proposed := AnalyzeFilename(name, 180)
 	return proposed
 }
 

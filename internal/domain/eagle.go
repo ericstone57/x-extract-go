@@ -2,6 +2,24 @@ package domain
 
 import "time"
 
+// Eagle import and caption status values persisted in EagleTaskState.
+const (
+	EagleImportPending   = "pending"
+	EagleImportImporting = "importing"
+	EagleImportImported  = "imported"
+	EagleImportLinked    = "linked"
+	EagleImportPartial   = "partial"
+	EagleImportFailed    = "failed"
+
+	EagleCaptionUnknown        = "unknown"
+	EagleCaptionSynced         = "synced"
+	EagleCaptionMissing        = "missing"
+	EagleCaptionPartial        = "partial"
+	EagleCaptionSkipped        = "skipped"
+	EagleCaptionFailed         = "failed"
+	EagleCaptionNeedsAttention = "needs_attention"
+)
+
 // EagleLibrary is the identity exposed by Eagle's library/info API. Eagle does
 // not expose a library UUID; the path is deliberately part of the identity.
 type EagleLibrary struct {

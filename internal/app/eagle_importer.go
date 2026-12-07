@@ -291,8 +291,7 @@ func (i *EagleImporter) eagleItemForFile(download *domain.Download, filePath str
 }
 
 func (i *EagleImporter) metadataForFile(download *domain.Download, filePath string) domain.MediaMetadata {
-	sidecar := strings.TrimSuffix(filePath, filepath.Ext(filePath)) + ".info.json"
-	if data, err := os.ReadFile(sidecar); err == nil {
+	if data, err := os.ReadFile(source.SidecarPath(filePath)); err == nil {
 		var metadata domain.MediaMetadata
 		if err := json.Unmarshal(data, &metadata); err == nil {
 			return metadata

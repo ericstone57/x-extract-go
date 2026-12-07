@@ -250,7 +250,7 @@ func fileHash(path string) ([]byte, bool) {
 
 func readSidecar(mediaPath string) (domain.MediaMetadata, bool) {
 	var meta domain.MediaMetadata
-	data, err := os.ReadFile(strings.TrimSuffix(mediaPath, filepath.Ext(mediaPath)) + ".info.json")
+	data, err := os.ReadFile(source.SidecarPath(mediaPath))
 	if err != nil || json.Unmarshal(data, &meta) != nil {
 		return meta, false
 	}

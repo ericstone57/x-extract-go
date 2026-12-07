@@ -229,10 +229,7 @@ func (s *FileManifestService) importedCandidate(path string) string {
 	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." {
 		return ""
 	}
-	imported := s.ImportedSubdir
-	if imported == "" {
-		imported = domain.DefaultImportedSubdir
-	}
+	imported := domain.ImportedSubdirOrDefault(s.ImportedSubdir)
 	if strings.HasPrefix(rel, imported+string(filepath.Separator)) {
 		return ""
 	}

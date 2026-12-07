@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
-	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -28,53 +26,6 @@ func shortText(s string, limit int) string {
 	return s
 }
 
-var displayURL = regexp.MustCompile(`(?i)https?://[^\s]+`)
-
-func captionExcerpt(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		clean := strings.TrimSpace(displayURL.ReplaceAllString(line, ""))
-		if clean != "" {
-			return shortText(clean, 120)
-		}
-	}
-	return ""
-}
-
-// DisplayTitle prefers content on titleless social posts; raw metadata is retained.
-func DisplayTitle(d *domain.Download) string {
-	var meta domain.MediaMetadata
-	_ = json.Unmarshal([]byte(d.Metadata), &meta)
-	title, description := strings.TrimSpace(meta.Title), strings.TrimSpace(meta.Description)
-	social := d.Platform == domain.PlatformTelegram || d.Platform == domain.PlatformX || d.Platform == domain.PlatformThreads || d.Platform == domain.PlatformInstagram
-	if social {
-		if excerpt := captionExcerpt(description); excerpt != "" {
-			return excerpt
-		}
-	}
-	generated := d.Platform == domain.PlatformTelegram && strings.Count(title, "_") >= 2
-	if d.Platform == domain.PlatformInstagram && len(title) > 60 && !strings.ContainsAny(title, " \n") {
-		generated = true
-	}
-	if title != "" && !generated {
-		if excerpt := captionExcerpt(title); excerpt != "" {
-			return excerpt
-		}
-	}
-	u, err := url.Parse(d.URL)
-	if err == nil && u.Hostname() != "" {
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-		post := parts[len(parts)-1]
-		source := meta.Uploader
-		if source == "" {
-			source = u.Hostname()
-			if len(parts) > 1 && parts[0] != "c" {
-				source = parts[0]
-			}
-		}
-		return shortText(source+" · "+post, 160)
-	}
-	return "Download " + d.ID
-}
 func recordID(taskID, path string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(taskID+"\x00"+path)).String()
 }
@@ -85,10 +36,7 @@ type fileObservation struct {
 }
 
 func (r *SQLiteDownloadRepository) importedSubdir() string {
-	if r.ImportedSubdir != "" {
-		return r.ImportedSubdir
-	}
-	return domain.DefaultImportedSubdir
+	return domain.ImportedSubdirOrDefault(r.ImportedSubdir)
 }
 
 func observePaths(paths []string, imported string) map[string]fileObservation {
@@ -282,7 +230,7 @@ func (r *SQLiteDownloadRepository) syncCatalog(tx *gorm.DB, d *domain.Download, 
 			}
 		}
 	}
-	summary := domain.CatalogTask{ID: d.ID, URL: d.URL, Platform: d.Platform, Title: DisplayTitle(d), Status: d.Status, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, NeedsAttention: d.Status == domain.StatusFailed}
+	summary := domain.CatalogTask{ID: d.ID, URL: d.URL, Platform: d.Platform, Title: domain.DisplayTitle(d), Status: d.Status, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, NeedsAttention: d.Status == domain.StatusFailed}
 	summary.SearchText = strings.ToLower(shortText(summary.Title+" "+d.URL+" "+meta.Uploader+" "+meta.Description+" "+d.ID, 4096))
 	if err := tx.Model(&domain.FileRecord{}).Where("task_id = ?", d.ID).Count(&summary.FileCount).Error; err != nil {
 		return err
