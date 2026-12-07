@@ -53,6 +53,17 @@ func NewEagleImporter(repo domain.DownloadRepository, config *domain.EagleConfig
 	}
 }
 
+// SetSharedClients swaps in the server's shared Eagle API client and file
+// manifest service so connection pools and mounted-volume slots are shared.
+func (i *EagleImporter) SetSharedClients(api *eagle.Client, manifest *FileManifestService) {
+	if api != nil {
+		i.api = api
+	}
+	if manifest != nil {
+		i.fileManifest = manifest
+	}
+}
+
 // Name implements sink.Sink.
 func (i *EagleImporter) Name() string { return "eagle" }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -20,30 +21,25 @@ import (
 	dashboard "github.com/yourusername/x-extract-go/web-dashboard"
 )
 
-// staticContentTypes maps file extension to MIME type for the embedded dashboard assets.
-var staticContentTypes = map[string]string{
-	".html":  "text/html; charset=utf-8",
-	".css":   "text/css; charset=utf-8",
-	".js":    "application/javascript; charset=utf-8",
-	".json":  "application/json; charset=utf-8",
-	".png":   "image/png",
-	".jpg":   "image/jpeg",
-	".jpeg":  "image/jpeg",
-	".svg":   "image/svg+xml",
-	".woff":  "font/woff",
-	".woff2": "font/woff2",
-	".txt":   "text/plain; charset=utf-8",
+// RouterDeps holds the server-owned services wired into the HTTP router.
+type RouterDeps struct {
+	Queue        *app.QueueManager
+	Downloads    *app.DownloadManager
+	FileManifest *app.FileManifestService
+	Eagle        *eagle.Client
+	Events       *events.Bus
+	Config       *domain.Config
+	Logger       *slog.Logger
 }
 
-// SetupRouterWithConfig sets up the HTTP router with runtime configuration.
-func SetupRouterWithConfig(
-	queueMgr *app.QueueManager,
-	downloadMgr *app.DownloadManager,
-	log *slog.Logger,
-	logsDir string,
-	config *domain.Config,
-	bus *events.Bus,
-) *gin.Engine {
+// SetupRouter sets up the HTTP router with shared server dependencies.
+func SetupRouter(deps RouterDeps) *gin.Engine {
+	config := deps.Config
+	log := deps.Logger
+	queueMgr := deps.Queue
+	downloadMgr := deps.Downloads
+	logsDir := config.Download.LogsDir()
+
 	// Set Gin mode
 	gin.SetMode(gin.ReleaseMode)
 
@@ -70,14 +66,7 @@ func SetupRouterWithConfig(
 	{
 		// Download endpoints
 		downloadHandler := handlers.NewDownloadHandler(queueMgr, downloadMgr, log)
-		fileHandler := handlers.NewFileHandler(
-			queueMgr,
-			&config.Remote,
-			config.Download.CompletedDir(),
-			config.Download.IncomingDir(),
-			config.Eagle,
-			log,
-		)
+		fileHandler := handlers.NewFileHandler(queueMgr, deps.FileManifest, &config.Remote, log)
 		logHandler := handlers.NewLogHandler(logsDir)
 		downloads := v1.Group("/downloads")
 		{
@@ -102,7 +91,7 @@ func SetupRouterWithConfig(
 		catalogHandler := handlers.NewCatalogHandler(queueMgr.Catalog(), queueMgr.Platforms())
 		v1.GET("/catalog/tasks", catalogHandler.Tasks)
 		v1.GET("/catalog/files", catalogHandler.Files)
-		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 5 * time.Second}), filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
+		thumbnailHandler := handlers.NewThumbnailHandler(queueMgr.Catalog(), deps.Eagle, filepath.Join(config.Download.BaseDir, "cache", "eagle-thumbnails"))
 		thumbnailHandler.SetLogger(log)
 		v1.GET("/catalog/files/:id/thumbnail", thumbnailHandler.Thumbnail)
 		v1.POST("/catalog/tasks/:id/archive", catalogHandler.Archive)
@@ -113,7 +102,7 @@ func SetupRouterWithConfig(
 		v1.POST("/maintenance/telegram-captions", downloadHandler.RepairTelegramCaptions)
 
 		// Task changes as server-sent events, so the dashboard need not poll.
-		v1.GET("/events", handlers.NewEventsHandler(bus).Stream)
+		v1.GET("/events", handlers.NewEventsHandler(deps.Events).Stream)
 
 		// Log endpoints
 		logs := v1.Group("/logs")
@@ -145,7 +134,7 @@ func SetupRouterWithConfig(
 
 		// Don't serve dashboard for API routes
 		if strings.HasPrefix(path, "/api/") {
-			c.JSON(404, gin.H{"error": "not found"})
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
 
@@ -159,12 +148,9 @@ func SetupRouterWithConfig(
 		}
 
 		// Remove trailing slash
-		if strings.HasSuffix(filePath, "/") {
-			filePath = strings.TrimSuffix(filePath, "/")
-		}
+		filePath = strings.TrimSuffix(filePath, "/")
 
 		// For paths like /downloads, Next.js static export creates /downloads/index.html
-		// Try the path with /index.html appended
 		pathWithIndex := filePath + "/index.html"
 		if _, err := fs.Stat(dashboardFS, pathWithIndex); err == nil {
 			serveFile(c, dashboardFS, pathWithIndex)
@@ -189,28 +175,27 @@ func serveIndexHTML(c *gin.Context, dashboardFS fs.FS) {
 	serveFile(c, dashboardFS, "index.html")
 }
 
-// serveFile serves a file from the embedded filesystem with proper content type
+// serveFile serves a file from the embedded filesystem using http.ServeContent.
 func serveFile(c *gin.Context, dashboardFS fs.FS, filePath string) {
-	// Read the file from the embedded filesystem
 	file, err := dashboardFS.Open(filePath)
 	if err != nil {
-		c.String(404, "File not found: %v", err)
+		c.String(http.StatusNotFound, "File not found: %v", err)
 		return
 	}
 	defer file.Close()
 
-	// Read the content
-	content, err := io.ReadAll(file)
-	if err != nil {
-		c.String(500, "Failed to read file: %v", err)
+	var modTime time.Time
+	if info, err := file.Stat(); err == nil {
+		modTime = info.ModTime()
+	}
+	if seeker, ok := file.(io.ReadSeeker); ok {
+		http.ServeContent(c.Writer, c.Request, filepath.Base(filePath), modTime, seeker)
 		return
 	}
-
-	// Determine content type based on file extension
-	ext := filepath.Ext(filePath)
-	contentType, ok := staticContentTypes[ext]
-	if !ok {
-		contentType = "application/octet-stream"
+	content, err := io.ReadAll(file)
+	if err != nil {
+		c.String(http.StatusInternalServerError, "Failed to read file: %v", err)
+		return
 	}
-	c.Data(200, contentType, content)
+	http.ServeContent(c.Writer, c.Request, filepath.Base(filePath), modTime, bytes.NewReader(content))
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/yourusername/x-extract-go/internal/events"
 	"github.com/yourusername/x-extract-go/internal/infrastructure"
 	"github.com/yourusername/x-extract-go/internal/infrastructure/binmanager"
+	"github.com/yourusername/x-extract-go/internal/infrastructure/eagle"
 	"github.com/yourusername/x-extract-go/pkg/logger"
 )
 
@@ -164,6 +165,13 @@ func runServer() {
 	// Every platform plugin is registered in app.NewSources.
 	sources := app.NewSources(config, repo, multiLog)
 
+	// Shared Eagle API client and file manifest service (one connection pool
+	// and one mounted-volume lookup slot across HTTP, bot and Eagle import).
+	eagleClient := eagle.NewClient(config.Eagle.APIEndpoint, config.Eagle.APIToken, &http.Client{Timeout: 30 * time.Second})
+	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
+	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir
+	fileManifest.SetEagleClient(eagleClient)
+
 	// Initialize download manager
 	downloadMgr := app.NewDownloadManager(repo, sources, &config.Download, log)
 	eagleImporter := app.NewEagleImporter(
@@ -174,6 +182,7 @@ func runServer() {
 		config.Download.LogsDir(),
 		log,
 	)
+	eagleImporter.SetSharedClients(eagleClient, fileManifest)
 	// Manual caption refresh and linking work even when automatic import is off.
 	downloadMgr.SetEagleImporter(eagleImporter)
 	// Sinks receive every completed task, in this order.
@@ -186,9 +195,6 @@ func runServer() {
 	queueMgr := app.NewQueueManager(repo, downloadMgr, sources, &config.Queue, multiLog, config.Download.CompletedDir(), bus)
 	queueMgr.SetSkipCompletedDirDedup(config.Download.SkipCompletedDirDedup)
 	queueMgr.ImportedSubdir = config.Eagle.ImportedSubdir
-	fileManifest := app.NewFileManifestService(config.Download.CompletedDir(), config.Download.IncomingDir())
-	fileManifest.ImportedSubdir = config.Eagle.ImportedSubdir
-	fileManifest.SetEagleAPI(config.Eagle.APIEndpoint, config.Eagle.APIToken)
 
 	// Start queue manager
 	if config.Download.AutoStartWorkers {
@@ -218,7 +224,15 @@ func runServer() {
 	}
 
 	// Setup HTTP router
-	router := api.SetupRouterWithConfig(queueMgr, downloadMgr, log, config.Download.LogsDir(), config, bus)
+	router := api.SetupRouter(api.RouterDeps{
+		Queue:        queueMgr,
+		Downloads:    downloadMgr,
+		FileManifest: fileManifest,
+		Eagle:        eagleClient,
+		Events:       bus,
+		Config:       config,
+		Logger:       log,
+	})
 
 	// Create HTTP server
 	addr := fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port)

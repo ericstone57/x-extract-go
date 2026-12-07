@@ -24,18 +24,13 @@ type FileHandler struct {
 	logger       *slog.Logger
 }
 
-// NewFileHandler creates a new file handler.
+// NewFileHandler creates a new file handler backed by a shared FileManifestService.
 func NewFileHandler(
 	queueMgr *app.QueueManager,
+	fileManifest *app.FileManifestService,
 	remoteConfig *domain.RemoteConfig,
-	completedDir string,
-	incomingDir string,
-	eagleConfig domain.EagleConfig,
 	logger *slog.Logger,
 ) *FileHandler {
-	fileManifest := app.NewFileManifestService(completedDir, incomingDir)
-	fileManifest.ImportedSubdir = eagleConfig.ImportedSubdir
-	fileManifest.SetEagleAPI(eagleConfig.APIEndpoint, eagleConfig.APIToken)
 	var tg *telegrambot.Client
 	if remoteConfig != nil {
 		tg = telegrambot.NewClient(remoteConfig.TelegramBotToken, &http.Client{Timeout: 5 * time.Minute})
@@ -144,7 +139,7 @@ func (h *FileHandler) resolveDownloadFiles(c *gin.Context) (*domain.Download, []
 		return nil, nil, false
 	}
 
-	files, err := h.fileManifest.Build(download)
+	files, err := h.fileManifest.BuildContext(c.Request.Context(), download)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return nil, nil, false

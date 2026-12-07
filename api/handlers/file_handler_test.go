@@ -54,12 +54,11 @@ func TestFileHandlerListFilesOnlyReturnsScopedFiles(t *testing.T) {
 		completedDir,
 		nil,
 	)
+	manifest := app.NewFileManifestService(completedDir, incomingDir)
 	handler := NewFileHandler(
 		queueMgr,
+		manifest,
 		&domain.RemoteConfig{MaxPreviewSize: 1024},
-		completedDir,
-		incomingDir,
-		domain.EagleConfig{},
 		logger.Nop(),
 	)
 
