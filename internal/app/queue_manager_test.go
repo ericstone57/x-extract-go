@@ -323,3 +323,25 @@ func TestSubmitReturnsCompletedTaskWhoseFilesMovedToEagle(t *testing.T) {
 		assert.Equal(t, want.ID, got.ID, "no second download of a link already in Eagle")
 	}
 }
+
+func TestSubmitDeduplicatesCanonicalEquivalentURLs(t *testing.T) {
+	repo := newMockRepo()
+	qm := newTestQueueManager(repo)
+
+	first, err := qm.Submit(SubmitRequest{URL: "https://twitter.com/user/status/999?s=20&t=abc"})
+	require.NoError(t, err)
+	assert.Equal(t, "https://x.com/user/status/999", first.URL)
+
+	second, err := qm.Submit(SubmitRequest{URL: "https://www.x.com/user/status/999/"})
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, second.ID)
+	assert.Len(t, repo.downloads, 1)
+
+	// Also matches a legacy record already stored under twitter.com.
+	legacy := domain.NewDownload("https://twitter.com/user/status/888", domain.PlatformX, domain.ModeDefault)
+	require.NoError(t, repo.Create(legacy))
+	got, err := qm.Submit(SubmitRequest{URL: "https://x.com/user/status/888?s=20"})
+	require.NoError(t, err)
+	assert.Equal(t, legacy.ID, got.ID)
+	assert.Len(t, repo.downloads, 2)
+}

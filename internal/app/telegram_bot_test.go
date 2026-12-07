@@ -93,7 +93,7 @@ func TestTelegramTextLinkEntityQueuesDownload(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://twitter.com/user/status/789", repo.downloads[0].URL)
+	require.Equal(t, "https://x.com/user/status/789", repo.downloads[0].URL)
 	require.Equal(t, domain.PlatformX, repo.downloads[0].Platform)
 }
 
@@ -111,7 +111,7 @@ func TestTelegramCaptionTextLinkEntityQueuesInstagramDownload(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, repo.downloads, 1)
-	require.Equal(t, "https://www.instagram.com/p/ABC123/", repo.downloads[0].URL)
+	require.Equal(t, "https://instagram.com/p/ABC123", repo.downloads[0].URL)
 	require.Equal(t, domain.PlatformInstagram, repo.downloads[0].Platform)
 }
 

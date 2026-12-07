@@ -169,7 +169,8 @@ type SubmitRequest struct {
 // same everywhere. A link already queued, or already downloaded with its
 // files still present, returns the existing task.
 func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
-	url := strings.TrimSpace(req.URL)
+	rawURL := strings.TrimSpace(req.URL)
+	url := domain.NormalizeSubmitURL(rawURL)
 	src, err := qm.sources.Route(url, req.Platform)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidLink, err)
@@ -183,96 +184,92 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 		return nil, fmt.Errorf("%w: invalid mode: %s", ErrInvalidLink, mode)
 	}
 	filters := req.Filters
-
-	// Serialize duplicate check + create to prevent TOCTOU race condition
-	// where concurrent AddDownload calls for the same URL both pass the check
-	qm.addMu.Lock()
-	defer qm.addMu.Unlock()
-
-	// Check for existing download with the same URL that is still active
-	// (queued, processing)
-	// Note: We do NOT include StatusCompleted here because:
-	// 1. If the file exists, user can re-request it via retry
-	// 2. If the file is missing, we should allow re-downloading
+	candidates := domain.EquivalentURLs(rawURL)
 	activeStatuses := []domain.DownloadStatus{
 		domain.StatusQueued,
 		domain.StatusProcessing,
 	}
-	existing, err := qm.repo.FindByURL(url, activeStatuses)
+
+	// Fast DB check under addMu; slow disk checks run outside the lock so one
+	// stalled volume does not block unrelated submissions.
+	qm.addMu.Lock()
+	existing, err := qm.findByAnyURL(candidates, activeStatuses)
 	if err != nil {
+		qm.addMu.Unlock()
 		return nil, fmt.Errorf("failed to check for existing download: %w", err)
 	}
 	if existing != nil {
-		if qm.multiLogger != nil {
-			qm.multiLogger.LogQueueEvent("download_duplicate_skipped",
-				slog.String("existing_id", existing.ID),
-				slog.String("url", url),
-				slog.String("status", string(existing.Status)))
-		}
+		qm.addMu.Unlock()
+		qm.logQueue("download_duplicate_skipped",
+			slog.String("existing_id", existing.ID),
+			slog.String("url", url),
+			slog.String("status", string(existing.Status)))
 		return existing, nil
 	}
-
-	// Also check for completed downloads - if file exists, return existing
-	// If file is missing, allow re-downloading
-	completed, err := qm.repo.FindByURL(url, []domain.DownloadStatus{domain.StatusCompleted})
+	completed, err := qm.findByAnyURL(candidates, []domain.DownloadStatus{domain.StatusCompleted})
 	if err != nil {
+		qm.addMu.Unlock()
 		return nil, fmt.Errorf("failed to check for completed download: %w", err)
 	}
+	if completed != nil && completed.Eagle != nil && len(completed.Eagle.Items) > 0 {
+		qm.addMu.Unlock()
+		qm.logQueue("download_already_in_eagle", slog.String("existing_id", completed.ID), slog.String("url", url))
+		return completed, nil
+	}
+	qm.addMu.Unlock()
+
+	// Disk checks outside addMu.
 	if completed != nil {
-		// Still have it: in Eagle, or the file is on disk (in completed/ or
-		// moved to the imported subfolder after an Eagle import).
-		if completed.Eagle != nil && len(completed.Eagle.Items) > 0 {
-			qm.logQueue("download_already_in_eagle", slog.String("existing_id", completed.ID), slog.String("url", url))
-			return completed, nil
-		}
 		if completed.FilePath != "" {
 			exists, timedOut := fileExistsWithin(completed.FilePath, fileExistCheckTimeout)
 			if !exists && !timedOut {
 				exists, timedOut = fileExistsWithin(qm.importedCopy(completed.FilePath), fileExistCheckTimeout)
 			}
-			if timedOut && qm.multiLogger != nil {
-				qm.multiLogger.LogQueueEvent("download_file_exists_check_timeout",
+			if timedOut {
+				qm.logQueue("download_file_exists_check_timeout",
 					slog.String("download_id", completed.ID),
 					slog.String("url", url),
 					slog.String("file_path", completed.FilePath))
 			}
 			if exists {
-				// File exists, return existing completed download
-				if qm.multiLogger != nil {
-					qm.multiLogger.LogQueueEvent("download_already_completed",
-						slog.String("existing_id", completed.ID),
-						slog.String("url", url),
-						slog.String("file_path", completed.FilePath))
-				}
+				qm.logQueue("download_already_completed",
+					slog.String("existing_id", completed.ID),
+					slog.String("url", url),
+					slog.String("file_path", completed.FilePath))
 				return completed, nil
 			}
 		}
-		// File doesn't exist, proceed with new download
-		if qm.multiLogger != nil {
-			qm.multiLogger.LogQueueEvent("download_file_missing",
-				slog.String("download_id", completed.ID),
-				slog.String("url", url),
-				slog.String("file_path", completed.FilePath))
-		}
+		qm.logQueue("download_file_missing",
+			slog.String("download_id", completed.ID),
+			slog.String("url", url),
+			slog.String("file_path", completed.FilePath))
 	}
 
-	// Scan completed directory for files matching this URL's content ID
-	// This catches cases where DB record is missing/incomplete but files exist on disk
+	foundFile := ""
 	if !qm.skipCompletedDirDedup {
-		if foundFile := qm.findCompletedFile(src, url); foundFile != "" {
-			if qm.multiLogger != nil {
-				qm.multiLogger.LogQueueEvent("download_found_in_completed_dir",
-					slog.String("url", url),
-					slog.String("found_file", foundFile))
-			}
-			// Create a completed download record so future checks can use the DB
-			download := domain.NewDownload(url, platform, mode)
-			download.MarkCompleted(foundFile)
-			if err := qm.repo.Create(download); err != nil {
-				return nil, fmt.Errorf("failed to create completed download record: %w", err)
-			}
-			return download, nil
+		foundFile = qm.findCompletedFile(src, url)
+	}
+
+	// Re-acquire addMu for atomic re-check + create (prevents TOCTOU race).
+	qm.addMu.Lock()
+	defer qm.addMu.Unlock()
+
+	if existing, err := qm.findByAnyURL(candidates, activeStatuses); err != nil {
+		return nil, fmt.Errorf("failed to check for existing download: %w", err)
+	} else if existing != nil {
+		return existing, nil
+	}
+
+	if foundFile != "" {
+		qm.logQueue("download_found_in_completed_dir",
+			slog.String("url", url),
+			slog.String("found_file", foundFile))
+		download := domain.NewDownload(url, platform, mode)
+		download.MarkCompleted(foundFile)
+		if err := qm.repo.Create(download); err != nil {
+			return nil, fmt.Errorf("failed to create completed download record: %w", err)
 		}
+		return download, nil
 	}
 
 	// Create download
@@ -290,16 +287,26 @@ func (qm *QueueManager) Submit(req SubmitRequest) (*domain.Download, error) {
 		return nil, fmt.Errorf("failed to create download: %w", err)
 	}
 
-	// Log queue event
-	if qm.multiLogger != nil {
-		qm.multiLogger.LogQueueEvent("download_added",
-			slog.String("id", download.ID),
-			slog.String("url", url),
-			slog.String("platform", string(platform)),
-			slog.String("mode", string(mode)))
-	}
+	qm.logQueue("download_added",
+		slog.String("id", download.ID),
+		slog.String("url", url),
+		slog.String("platform", string(platform)),
+		slog.String("mode", string(mode)))
 
 	return download, nil
+}
+
+func (qm *QueueManager) findByAnyURL(candidates []string, statuses []domain.DownloadStatus) (*domain.Download, error) {
+	for _, u := range candidates {
+		found, err := qm.repo.FindByURL(u, statuses)
+		if err != nil {
+			return nil, err
+		}
+		if found != nil {
+			return found, nil
+		}
+	}
+	return nil, nil
 }
 
 // importedCopy is where an Eagle import moves a completed file.

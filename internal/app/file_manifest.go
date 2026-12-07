@@ -354,40 +354,11 @@ func eagleItemMatchesSources(item eagleManifestItem, sourceURLs []string) bool {
 }
 
 func sameSourceURL(left, right string) bool {
-	left = strings.TrimSpace(left)
-	right = strings.TrimSpace(right)
-	if left == "" || right == "" {
-		return false
-	}
-	if strings.TrimRight(left, "/") == strings.TrimRight(right, "/") {
-		return true
-	}
-	return canonicalSourceURL(left, false) == canonicalSourceURL(right, false) ||
-		canonicalSourceURL(left, true) == canonicalSourceURL(right, true)
+	return domain.SameSourceURL(left, right)
 }
 
 func canonicalSourceURL(raw string, stripQuery bool) string {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return strings.TrimRight(strings.TrimSpace(raw), "/")
-	}
-	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	parsed.Host = canonicalSourceHost(parsed.Host)
-	parsed.Fragment = ""
-	parsed.Path = strings.TrimRight(parsed.Path, "/")
-	if stripQuery {
-		parsed.RawQuery = ""
-	}
-	return parsed.String()
-}
-
-func canonicalSourceHost(host string) string {
-	host = strings.ToLower(host)
-	host = strings.TrimPrefix(host, "www.")
-	if host == "twitter.com" {
-		return "x.com"
-	}
-	return host
+	return domain.CanonicalSourceURL(raw, stripQuery)
 }
 
 func lastURLPathToken(raw string) string {
