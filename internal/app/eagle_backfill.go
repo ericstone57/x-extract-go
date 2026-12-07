@@ -529,12 +529,14 @@ func (i *EagleImporter) importFiles(ctx context.Context, p PendingEagleImport, s
 	ids, aligned, addErr := i.addInBatches(ctx, items, batchSize)
 	imported, failed := 0, 0
 	importedDir := i.importedDirForMove()
-	for index, item := range items[:aligned] {
+	if aligned > 0 {
 		if err := i.requireLibrary(ctx, library); err != nil {
 			addErr = errors.Join(addErr, err)
-			break
+			aligned = 0
 		}
-		if !i.verifyImport(ctx, ids[index], item.Path, importLog) {
+	}
+	for index, item := range items[:aligned] {
+		if _, ok := i.verifyImport(ctx, ids[index], item.Path, importLog); !ok {
 			failed++
 			if importLog != nil {
 				importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])

@@ -218,17 +218,7 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 
 	// Check and move the files Eagle accepted, even if a later batch failed.
 	for index, item := range items[:aligned] {
-		if err := i.requireLibrary(ctx, library); err != nil {
-			return err
-		}
-		if i.verifyImport(ctx, ids[index], item.Path, importLog) {
-			if err := i.requireLibrary(ctx, library); err != nil {
-				return err
-			}
-			detail, err := i.captionItem(ctx, ids[index])
-			if err != nil || detail.IsDeleted {
-				return fmt.Errorf("could not verify imported Eagle item %s", ids[index])
-			}
+		if detail, ok := i.verifyImport(ctx, ids[index], item.Path, importLog); ok {
 			link := &download.Eagle.Items[index]
 			now := time.Now()
 			link.ImportStatus = "imported"
@@ -259,6 +249,9 @@ func (i *EagleImporter) importDownload(ctx context.Context, download *domain.Dow
 		if importLog != nil {
 			importLog.Logf("Verify failed for %s as %s", filepath.Base(item.Path), ids[index])
 		}
+	}
+	if err := i.requireLibrary(ctx, library); err != nil {
+		return err
 	}
 
 	if importLog != nil {
@@ -380,7 +373,7 @@ func isTimeout(err error) bool {
 		strings.Contains(err.Error(), "Client.Timeout") || strings.Contains(err.Error(), "deadline exceeded")
 }
 
-func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePath string, importLog *infrastructure.ImportLogger) bool {
+func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePath string, importLog *infrastructure.ImportLogger) (eagle.Item, bool) {
 	timeout := 30 * time.Second
 	if info, err := os.Stat(filePath); err == nil {
 		sizeMB := info.Size() / (1024 * 1024)
@@ -393,12 +386,12 @@ func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePat
 	deadline := time.Now().Add(timeout)
 	interval := time.Second
 	for {
-		if _, err := i.api.GetItem(ctx, itemID); err == nil {
-			return true
+		if item, err := i.api.GetItem(ctx, itemID); err == nil && !item.IsDeleted {
+			return item, true
 		}
 
 		if time.Now().Add(interval).After(deadline) {
-			return false
+			return eagle.Item{}, false
 		}
 		if importLog != nil {
 			importLog.Logf("Waiting for Eagle item %s", itemID)
@@ -406,7 +399,7 @@ func (i *EagleImporter) verifyImport(ctx context.Context, itemID string, filePat
 		select {
 		case <-time.After(interval):
 		case <-ctx.Done():
-			return false
+			return eagle.Item{}, false
 		}
 		if interval < 3*time.Second {
 			interval += time.Second

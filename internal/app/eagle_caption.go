@@ -133,9 +133,6 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 	}
 	for index, original := range items {
 		link := &download.Eagle.Items[index]
-		if err := i.requireLibrary(ctx, download.Eagle.Library); err != nil {
-			return result, err
-		}
 		current, err := i.captionItem(ctx, original.ID)
 		if err != nil {
 			return result, fmt.Errorf("Eagle updated %d items before an error; retry to finish: %w", result.Updated, err)
@@ -172,15 +169,17 @@ func (i *EagleImporter) refreshEagleCaption(ctx context.Context, download *domai
 		if err != nil || verified.Annotation != caption {
 			return result, fmt.Errorf("Eagle updated %d items; the latest annotation could not be verified. Retry to finish", result.Updated)
 		}
-		if err := i.requireLibrary(ctx, download.Eagle.Library); err != nil {
-			return result, err
-		}
 		now := time.Now()
 		link.CaptionStatus = "synced"
 		link.CaptionHash = captionHash(caption)
 		link.CaptionSyncedAt = &now
 		result.Updated++
 		if err := i.saveEagleState(download); err != nil {
+			return result, err
+		}
+	}
+	if result.Updated > 0 {
+		if err := i.requireLibrary(ctx, download.Eagle.Library); err != nil {
 			return result, err
 		}
 	}

@@ -35,6 +35,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 	var addPayload struct {
 		Items []eagle.NewItem `json:"items"`
 	}
+	getItemCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/app/info":
@@ -46,6 +47,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&addPayload))
 			_, _ = w.Write([]byte(`{"status":"success","data":{"ids":["item-1"]}}`))
 		case "/api/v2/item/get":
+			getItemCalls++
 			require.Equal(t, "item-1", r.URL.Query().Get("id"))
 			_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"item-1","annotation":"Post body"}],"total":1,"offset":0,"limit":1}}`))
 		default:
@@ -89,6 +91,7 @@ func TestEagleImporterImportsCompletedDownloadAndMovesFiles(t *testing.T) {
 	require.Equal(t, "https://x.com/user/status/123", addPayload.Items[0].Website)
 	require.Equal(t, []string{"folder-1"}, addPayload.Items[0].Folders)
 
+	require.Equal(t, 1, getItemCalls, "verifyImport should return the item without a redundant GetItem call")
 	require.NoFileExists(t, mediaPath)
 	require.FileExists(t, filepath.Join(completedDir, "imported", "post.mp4"))
 	require.FileExists(t, filepath.Join(completedDir, "imported", "post.info.json"))
