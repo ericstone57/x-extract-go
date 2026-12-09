@@ -45,6 +45,11 @@ remote:
   telegram_chat_id: ""
   telegram_allowed_chat_ids: []
   telegram_poll_timeout: 25s
+  # Proactive notifications for tasks submitted outside Telegram (Shortcuts, extension, relay):
+  # all (silent on completion, alert on failure), failures_only, or off
+  telegram_notify: all
+  # Optional URL of your Eagle web explorer for "Open in Eagle Web" buttons on completed cards
+  eagle_web_url: ""
   send_max_file_size: 52428800
 
 # Relay to a hosted queue (docs/RELAY.md). When enabled, the server claims

@@ -1,52 +1,52 @@
-# Telegram download center
+# Telegram Bot
 
-Paste or forward a social-post link. The bot opens a compact control message and updates it as the task progresses. It reuses that message for navigation and status checks instead of posting a new reply for every tap. Status changes are quiet and are not broadcast to every allowed chat. Every typed command, search, or submitted link gets one fresh reply at the bottom of the chat, even if the content has not changed. Button taps and background progress edit that reply. Historical bot messages are not deleted.
+The Telegram bot is a focused **inbox, notifier, and quick-grab** interface designed to pair with your Eagle web explorer:
 
-To create the bot and configure the server (`remote.telegram_*` keys), see [Telegram remote control setup](TELEGRAM_SETUP.md).
+- **Inbox**: Paste or forward any link (from iOS Share Sheet, Telegram channels, X, Instagram, Threads, etc.). Each link gets its own live reply card tracked in SQLite (`telegram_task_messages`), so sending multiple links back-to-back never breaks earlier cards.
+- **Notifier**: Cards update in place with live progress while downloading, show Eagle import status when finished, and proactively alert your primary chat when tasks submitted outside Telegram (iOS Shortcuts, browser extension, Relay, CLI) complete or fail.
+- **Quick Grab**: Completed cards provide 1-tap buttons to receive playable media albums (`sendPhoto` / `sendVideo` / `sendMediaGroup`), raw original files (`sendDocument`), a per-file picker, or a link to Eagle Web (`remote.eagle_web_url`).
 
-## Finding tasks and files
+To create the bot and configure `remote.telegram_*` keys, see [Telegram remote control setup](TELEGRAM_SETUP.md).
+
+## Commands
 
 | Input | Result |
 | --- | --- |
-| `/tasks` or `tasks` | Browse task history, six records per page |
-| `/active` or `active downloads` | Work in progress |
-| `/search mountain` or `find mountain` | Search caption, source URL, or task ID |
-| `/files` or `file history` | Persistent file records and saved locations |
-| `/files mountain` or `find files mountain` | Search filenames and original source links |
-| `/status <task_id>` or `/tasks <task_id>` | Open a specific task |
-| `/files <task_id>` | File records for that task |
-| `/send <task_id> [file_id ...]` | Request file delivery explicitly |
-| `/add <link ...>` (also `/link`, `/crawl`) | Queue links; plain pasted links work too |
-| `/cancel <task_id>`, `/retry <task_id>` | Change a task; without an ID, pick from active tasks |
-| `/help` or `/start` | Open the short getting-started guide |
+| *(paste or forward any link)* | Queue link(s) and reply with a live per-task (or batch) status card |
+| `/queue` (also `/active`, `/status`) | Show active, queued, and recent failed tasks with Cancel / Retry buttons |
+| `/status <task_id>` | Open a dedicated status card for a specific task |
+| `/recent` (also `/tasks`) | Show the 5 most recent downloads with 1-tap open buttons |
+| `/find <keyword>` (also `/search`) | Search past downloads by caption, author, URL, or filename (top 5 matches) |
+| `/send <task_id>` | Send playable media for a completed task |
+| `/add <link ...>` (also `/link`, `/crawl`) | Queue links explicitly |
+| `/cancel <task_id>`, `/retry <task_id>` | Cancel or retry a task |
+| `/help` or `/start` | Show the short command guide |
 
-Plain text is treated as task search unless a file-search prompt is active. Natural interaction uses predictable built-in phrases, not an external language model. A `find` or `search` request containing a URL searches it rather than queuing another download. Up to 20 links can be queued per message; they go through the same queue and duplicate check as the dashboard and API. The bot registers its main commands with Telegram (`setMyCommands`) on startup, so they appear in the chat's command menu.
+Non-link plain text does not overwrite your chat cards; the bot replies with a short usage hint.
 
-Previous/Next browse the entire catalog. Opening an item preserves a Back to results button with the search and page. Archived tasks have a separate view. File records show destinations and Eagle identifiers even when local media has been removed. A record does not prove the file is currently accessible.
+## Card buttons & receiving files
 
-## Receiving files
+Inline buttons are stateless (`t:<task_id>:<action>`), so buttons on older messages remain valid even after you submit newer links or restart the server:
 
-Open a task, tap **Check available files**, and choose one file or **Send all files**. File availability is checked only on request. The bot edits the control message with delivery results; only the requested documents become additional messages. Their reply header links back to the controls.
+- **▶ Media**: Sends photos and videos natively (`sendPhoto`, `sendVideo` with `supports_streaming: true`, and `sendMediaGroup` albums of up to 10 items).
+- **📎 Original**: Sends uncompressed original files via `sendDocument`.
+- **📂 Pick (N)** *(multi-file tasks)*: Edits the card into a numbered file list where you can grab a single photo/video as playable media (`▶`) or raw original (`📎`).
+- **↗ Eagle Web / ↗ Post**: Opens the item in Eagle Web when `remote.eagle_web_url` is set, otherwise opens the original post URL.
+- **Cancel / 🔄 Retry**: Cancels an active/queued download or requeues a failed/cancelled one.
 
-Repeated taps do not start overlapping deliveries. Old positional file buttons request fresh controls instead of sending a potentially different file. A selected file must still match its path, size, and modification time. Oversized files are skipped so smaller files can continue. Successful deliveries are recorded after each file. **Send remaining files** skips those confirmed deliveries; **Send all again** deliberately requests another copy.
+Bulk sends cap at 20 files per click so large crawls do not flood your chat (use **Pick** or Eagle Web instead). Files larger than `remote.send_max_file_size` (default 50 MB) are skipped with a clear summary and Eagle Web link.
 
-An interrupted or uncertain delivery is not resumed automatically. The bot asks you to check what arrived before requesting remaining files. Delivery receipts cover the most recent delivery task per chat, not a permanent audit of every Telegram attachment.
+## Notifications for external links
 
-## Runtime behavior
+Tasks submitted outside Telegram (iOS Shortcuts, Chrome extension, Relay, CLI) follow `remote.telegram_notify`:
 
-The control message ID and navigation state are saved in SQLite (`telegram_panels`) per allowed chat. Restarting the server reuses the saved message for button and background updates; a new typed command creates a fresh reply. Deleted/uneditable panels are replaced only in response to a user action; background status refresh never creates replacement messages. Task and file queries use the same bounded cursor-based catalog as the admin page; status polling does not load the entire history.
+- `all` *(default)*: sends a silent completion card (`disable_notification: true`) and an audible alert card on failure to the primary chat (`remote.telegram_chat_id`, or the first entry in `remote.telegram_allowed_chat_ids`).
+- `failures_only`: alerts only when a task fails.
+- `off`: updates only cards created directly inside Telegram.
 
-Callback revisions bind buttons to their rendered view. Old views fail closed, and unauthorized chats cannot browse or request delivery. Telegram uploads run outside the control-message lock so navigation remains responsive.
+## Original files after Eagle import
 
-The implementation uses [Telegram message editing](https://core.telegram.org/bots/api#editmessagetext), [callback acknowledgements](https://core.telegram.org/bots/api#answercallbackquery), and [document reply parameters](https://core.telegram.org/bots/api#senddocument). Integration tests use a simulated Telegram HTTP transport; no unsolicited test messages or media are sent to real chats.
-
-### Original files after Eagle import
-
-File lookup asks Eagle (Web API v2 `item/get`, filtered by source URL) for source-matched items. The v2 API returns item metadata but no file paths or byte stream, so the original is read from that item's own folder in the open library (`<library>/images/<id>.info/`). Generated `_thumbnail.png` previews are never substituted for original images or videos. Only the matched items' folders are listed; the bot does not scan the Eagle library or other folders on its volume. Delivery therefore still needs read access to that exact original file.
-
-Availability checks stop waiting after 20 seconds. A stalled filesystem worker is bounded to prevent repeated clicks from accumulating workers. Uploads have a two-minute deadline, a known multipart content length, and a separate concurrency guard. Explicit Telegram rejections and storage failures have actionable messages. Network timeouts remain uncertain and are never automatically retried.
-
-API references: [Eagle Web API v2 item endpoints](https://developer.eagle.cool/web-api/api/item), [Eagle Web API v2 library info](https://developer.eagle.cool/web-api/api/library), and [Telegram sendDocument](https://core.telegram.org/bots/api#senddocument).
+File lookup asks Eagle (Web API v2 `item/get`, filtered by source URL) for source-matched items and reads the original file directly from `<library>/images/<id>.info/`. Availability checks time out after 20 seconds, and uploads stream from disk with a known `Content-Length`, a 2-minute timeout, and a single-slot upload guard.
 
 ## Apple Shortcuts
 

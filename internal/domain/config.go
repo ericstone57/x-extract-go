@@ -52,6 +52,8 @@ type RemoteConfig struct {
 	TelegramChatID         string        `mapstructure:"telegram_chat_id"`
 	TelegramAllowedChatIDs []int64       `mapstructure:"telegram_allowed_chat_ids"`
 	TelegramPollTimeout    time.Duration `mapstructure:"telegram_poll_timeout"`
+	TelegramNotify         string        `mapstructure:"telegram_notify"` // all, failures_only, or off
+	EagleWebURL            string        `mapstructure:"eagle_web_url"`   // optional Eagle web explorer URL for deep links
 	SendMaxFileSize        int64         `mapstructure:"send_max_file_size"`
 }
 
@@ -238,6 +240,8 @@ func DefaultConfig() *Config {
 			SendProvider:           "none",
 			TelegramAllowedChatIDs: []int64{},
 			TelegramPollTimeout:    25 * time.Second,
+			TelegramNotify:         "all",
+			EagleWebURL:            "",
 			SendMaxFileSize:        50 * 1024 * 1024,
 		},
 		Relay: RelayConfig{

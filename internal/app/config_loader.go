@@ -234,6 +234,19 @@ func validateConfig(config *domain.Config) error {
 		}
 	}
 
+	if config.Remote.TelegramNotify == "" {
+		config.Remote.TelegramNotify = "all"
+	}
+	switch config.Remote.TelegramNotify {
+	case "all", "failures_only", "off":
+	default:
+		return fmt.Errorf("unsupported remote.telegram_notify: %q (use all, failures_only, or off)", config.Remote.TelegramNotify)
+	}
+	if strings.TrimSpace(config.Remote.EagleWebURL) != "" {
+		if u, err := url.Parse(config.Remote.EagleWebURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("remote.eagle_web_url must be an http(s) URL")
+		}
+	}
 	if config.Remote.SendProvider == "" {
 		config.Remote.SendProvider = "none"
 	}

@@ -68,8 +68,8 @@ func NewSQLiteDownloadRepository(dbPath string) (*SQLiteDownloadRepository, erro
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
 	}
 
-	// Auto-migrate the message cache table
-	if err := db.AutoMigrate(&domain.TelegramMessageCache{}, &domain.TelegramPanel{}); err != nil {
+	// Auto-migrate the message cache and Telegram card tracking tables
+	if err := db.AutoMigrate(&domain.TelegramMessageCache{}, &domain.TelegramTaskMessage{}); err != nil {
 		return nil, fmt.Errorf("failed to migrate message cache: %w", err)
 	}
 

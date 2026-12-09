@@ -30,9 +30,9 @@ type ParsedProgress struct {
 
 var (
 	progressPercentRe    = regexp.MustCompile(`([\d.]+)%`)
-	progressDownloadedRe = regexp.MustCompile(`\[([\d.]+\s*[KMGT]?B)\s+in`)
-	progressSpeedRe      = regexp.MustCompile(`([\d.]+\s*[KMGT]?B/s)`)
-	progressETARe        = regexp.MustCompile(`~ETA:\s*([\w:]+)`)
+	progressDownloadedRe = regexp.MustCompile(`\[([\d.]+\s*[KMGT]?i?B)\s+in`)
+	progressSpeedRe      = regexp.MustCompile(`([\d.]+\s*[KMGT]?i?B/s)`)
+	progressETARe        = regexp.MustCompile(`(?:~?ETA:?)\s*([\w:]+)`)
 	progressElapsedRe    = regexp.MustCompile(`in\s+([\d.]+\w+)`)
 	galleryDLMediaLineRe = regexp.MustCompile(`^/.+\.(?i:mp4|mkv|avi|mov|webm|m4v|jpg|jpeg|png|gif|webp)$`)
 )

@@ -217,6 +217,7 @@ func runServer() {
 		if err != nil {
 			fatal(log, "Failed to initialize Telegram remote-control bot", slog.Any("error", err))
 		}
+		telegramBot.SetLogReader(logger.NewLogReader(config.Download.LogsDir()))
 		botDone = make(chan struct{})
 		go func() {
 			defer close(botDone)
