@@ -139,41 +139,88 @@ func (c *Client) CallForm(ctx context.Context, method string, form url.Values, o
 	return c.do(req, out)
 }
 
-// DocumentRequest describes one sendDocument upload.
+// DocumentRequest describes one single-file upload (sendDocument, sendPhoto, or sendVideo).
 type DocumentRequest struct {
-	ChatID           string
-	FilePath         string
-	FileName         string
-	Caption          string
-	ReplyToMessageID int64
+	ChatID              string
+	FilePath            string
+	FileName            string
+	Caption             string
+	ReplyToMessageID    int64
+	DisableNotification bool
 	// Optional integrity checks: when non-zero, the file is rejected if its
 	// size or modification time changed since manifest resolution.
 	ExpectSize    int64
 	ExpectModTime time.Time
 }
 
-// SendDocument streams a local file to Telegram using a known Content-Length
-// so the file is never buffered in RAM and chunked uploads are avoided.
+// MediaGroupItem describes one photo or video inside a SendMediaGroup album.
+type MediaGroupItem struct {
+	Type          string // "photo" or "video"
+	FilePath      string
+	FileName      string
+	Caption       string
+	ExpectSize    int64
+	ExpectModTime time.Time
+}
+
+// MediaGroupRequest sends 2..10 photos/videos as a single Telegram album.
+type MediaGroupRequest struct {
+	ChatID              string
+	Items               []MediaGroupItem
+	ReplyToMessageID    int64
+	DisableNotification bool
+}
+
+// SendDocument streams a local file to Telegram as an uncompressed document.
 func (c *Client) SendDocument(ctx context.Context, doc DocumentRequest) error {
-	input, err := os.Open(doc.FilePath)
+	return c.sendSingleFile(ctx, "sendDocument", "document", doc, nil)
+}
+
+// SendPhoto streams a local image to Telegram as a viewable inline photo.
+func (c *Client) SendPhoto(ctx context.Context, doc DocumentRequest) error {
+	return c.sendSingleFile(ctx, "sendPhoto", "photo", doc, nil)
+}
+
+// SendVideo streams a local video to Telegram with inline streaming enabled.
+func (c *Client) SendVideo(ctx context.Context, doc DocumentRequest) error {
+	return c.sendSingleFile(ctx, "sendVideo", "video", doc, map[string]string{
+		"supports_streaming": "true",
+	})
+}
+
+func openVerifiedFile(ctx context.Context, path string, expectSize int64, expectModTime time.Time) (*os.File, int64, error) {
+	input, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		input.Close()
+		return nil, 0, ErrFileChanged
+	}
+	if expectSize > 0 && info.Size() != expectSize {
+		input.Close()
+		return nil, 0, ErrFileChanged
+	}
+	if !expectModTime.IsZero() && !info.ModTime().Equal(expectModTime) {
+		input.Close()
+		return nil, 0, ErrFileChanged
+	}
+	if err := ctx.Err(); err != nil {
+		input.Close()
+		return nil, 0, err
+	}
+	return input, info.Size(), nil
+}
+
+// sendSingleFile streams one local file using a known Content-Length so the
+// file is never buffered in RAM and chunked uploads are avoided.
+func (c *Client) sendSingleFile(ctx context.Context, method, fieldName string, doc DocumentRequest, extraFields map[string]string) error {
+	input, size, err := openVerifiedFile(ctx, doc.FilePath, doc.ExpectSize, doc.ExpectModTime)
 	if err != nil {
 		return err
 	}
 	defer input.Close()
-
-	info, err := input.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return ErrFileChanged
-	}
-	if doc.ExpectSize > 0 && info.Size() != doc.ExpectSize {
-		return ErrFileChanged
-	}
-	if !doc.ExpectModTime.IsZero() && !info.ModTime().Equal(doc.ExpectModTime) {
-		return ErrFileChanged
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 
 	var header bytes.Buffer
 	writer := multipart.NewWriter(&header)
@@ -185,10 +232,16 @@ func (c *Client) SendDocument(ctx context.Context, doc DocumentRequest) error {
 		})
 		_ = writer.WriteField("reply_parameters", string(reply))
 	}
+	if doc.DisableNotification {
+		_ = writer.WriteField("disable_notification", "true")
+	}
 	if doc.Caption != "" {
 		_ = writer.WriteField("caption", doc.Caption)
 	}
-	if _, err := writer.CreateFormFile("document", doc.FileName); err != nil {
+	for k, v := range extraFields {
+		_ = writer.WriteField(k, v)
+	}
+	if _, err := writer.CreateFormFile(fieldName, doc.FileName); err != nil {
 		return err
 	}
 	prefix := append([]byte(nil), header.Bytes()...)
@@ -196,12 +249,100 @@ func (c *Client) SendDocument(ctx context.Context, doc DocumentRequest) error {
 	_ = writer.Close()
 	suffix := header.Bytes()
 
-	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(input, info.Size()), bytes.NewReader(suffix))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("sendDocument"), body)
+	body := io.MultiReader(bytes.NewReader(prefix), io.LimitReader(input, size), bytes.NewReader(suffix))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), body)
 	if err != nil {
 		return c.redactErr(err)
 	}
-	req.ContentLength = int64(len(prefix)+len(suffix)) + info.Size()
+	req.ContentLength = int64(len(prefix)+len(suffix)) + size
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return c.do(req, nil)
+}
+
+// SendMediaGroup streams 2..10 photos/videos in one multipart sendMediaGroup
+// request with known Content-Length so no file bytes are buffered in memory.
+func (c *Client) SendMediaGroup(ctx context.Context, group MediaGroupRequest) error {
+	if len(group.Items) == 0 {
+		return fmt.Errorf("media group requires at least one item")
+	}
+
+	type openedItem struct {
+		file *os.File
+		size int64
+		item MediaGroupItem
+		part string
+	}
+	opened := make([]openedItem, 0, len(group.Items))
+	defer func() {
+		for _, o := range opened {
+			_ = o.file.Close()
+		}
+	}()
+
+	mediaSpecs := make([]map[string]any, 0, len(group.Items))
+	for i, item := range group.Items {
+		f, size, err := openVerifiedFile(ctx, item.FilePath, item.ExpectSize, item.ExpectModTime)
+		if err != nil {
+			return err
+		}
+		part := fmt.Sprintf("file%d", i)
+		opened = append(opened, openedItem{file: f, size: size, item: item, part: part})
+		spec := map[string]any{
+			"type":  item.Type,
+			"media": "attach://" + part,
+		}
+		if item.Caption != "" {
+			spec["caption"] = item.Caption
+		}
+		if item.Type == "video" {
+			spec["supports_streaming"] = true
+		}
+		mediaSpecs = append(mediaSpecs, spec)
+	}
+
+	mediaJSON, err := json.Marshal(mediaSpecs)
+	if err != nil {
+		return err
+	}
+
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	_ = writer.WriteField("chat_id", group.ChatID)
+	if group.ReplyToMessageID != 0 {
+		reply, _ := json.Marshal(map[string]any{
+			"message_id":                  group.ReplyToMessageID,
+			"allow_sending_without_reply": true,
+		})
+		_ = writer.WriteField("reply_parameters", string(reply))
+	}
+	if group.DisableNotification {
+		_ = writer.WriteField("disable_notification", "true")
+	}
+	_ = writer.WriteField("media", string(mediaJSON))
+
+	readers := make([]io.Reader, 0, len(opened)*2+1)
+	var totalLen int64
+	for _, o := range opened {
+		if _, err := writer.CreateFormFile(o.part, o.item.FileName); err != nil {
+			return err
+		}
+		hdr := append([]byte(nil), buf.Bytes()...)
+		buf.Reset()
+		readers = append(readers, bytes.NewReader(hdr), io.LimitReader(o.file, o.size))
+		totalLen += int64(len(hdr)) + o.size
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	trailer := append([]byte(nil), buf.Bytes()...)
+	readers = append(readers, bytes.NewReader(trailer))
+	totalLen += int64(len(trailer))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("sendMediaGroup"), io.MultiReader(readers...))
+	if err != nil {
+		return c.redactErr(err)
+	}
+	req.ContentLength = totalLen
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	return c.do(req, nil)
 }
